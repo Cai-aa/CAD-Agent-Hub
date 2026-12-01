@@ -39,23 +39,16 @@ async def start_provider(stack: AsyncExitStack, path: Path) -> ClientSession:
     return session
 
 
-async def discover(session: ClientSession, label: str, reserved: set[str]) -> dict[str, tuple[str, types.Tool]]:
-    tools = {}
+async def discover(session: ClientSession) -> set[str]:
+    tools = set()
     cursor = None
     seen_cursors = set()
     while True:
         page = await session.list_tools(params=types.PaginatedRequestParams(cursor=cursor) if cursor else None)
-        for tool in page.tools:
-            # This historical command only reads the directory already returned by session inspection.
-            if tool.name == "creo_set_project_working_directory":
-                continue
-            name = tool.name if label == "legacy" else f"creo_{label}_{tool.name.removeprefix('creo_')}"
-            if name in reserved or name in tools:
-                raise ValueError(f"Duplicate tool name from Creo MCP provider {label}: {name}")
-            tools[name] = (tool.name, tool.model_copy(update={"name": name}))
+        tools.update(tool.name for tool in page.tools)
         cursor = page.nextCursor
         if cursor is None:
             return tools
         if cursor in seen_cursors:
-            raise ValueError(f"Creo MCP provider {label} returned a repeated cursor.")
+            raise ValueError("The adapter returned a repeated tool-list cursor.")
         seen_cursors.add(cursor)

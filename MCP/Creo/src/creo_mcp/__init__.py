@@ -1,3 +1,3 @@
 """MCP integration for Creo Parametric."""
 
-__version__ = "0.4.1"
+__version__ = "0.8.0"

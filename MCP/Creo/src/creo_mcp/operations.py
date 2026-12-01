@@ -68,6 +68,23 @@ def model_units(client: CreosonClient, args: dict) -> dict:
     return {"model": args["model"], "length": length["units"], "mass": mass["units"]}
 
 
+def model_summary(client: CreosonClient, args: dict) -> dict:
+    model = exact_name(args["model"])
+    target = {"file": model}
+    with client.transaction:
+        document = client.call("file", "get_fileinfo", target)
+        units = model_units(client, args)
+        summary = {
+            "model": model,
+            "document": document,
+            "units": {key: units[key] for key in ("length", "mass")},
+            "envelope": client.call("geometry", "bound_box", target),
+        }
+        if args.get("include_mass", False):
+            summary["mass_properties"] = client.call("file", "massprops", target)
+    return summary
+
+
 def set_dimension(client: CreosonClient, args: dict) -> dict:
     model, name = exact_name(args["model"]), exact_name(args["name"])
     value = args["value"]
@@ -86,28 +103,29 @@ def set_dimension(client: CreosonClient, args: dict) -> dict:
         return _verified_value(client, "dimension", "dimlist", model, name, before, value)
 
 
+def parameter_type(item: dict | None, args: dict) -> str:
+    value = args["value"]
+    kind = item.get("type") if item else args.get("create_type")
+    if kind is None:
+        raise CreosonError(f"Parameter {args['name']} was not found. Supply create_type to create it.")
+    valid_type = {"STRING": (str,), "INTEGER": (int,), "DOUBLE": (float, int), "BOOL": (bool,)}.get(kind, ())
+    if type(value) not in valid_type or (type(value) is float and not isfinite(value)):
+        raise CreosonError(f"Specify a value of Creo parameter type {kind}.")
+    return kind
+
+
 def set_parameter(client: CreosonClient, args: dict) -> dict:
     model, name = exact_name(args["model"]), exact_name(args["name"])
     value = args["value"]
     with client.transaction:
         item = _read_named(client, "parameter", "paramlist", model, name)
         before = item.get("value") if item else None
-        parameter_type = item.get("type") if item else args.get("create_type")
-        if parameter_type is None:
-            raise CreosonError(f"Parameter {name} was not found. Supply create_type to create it.")
+        kind = parameter_type(item, args)
         if "expected_value" in args and (item is None or not _same_value(before, args["expected_value"])):
             raise CreosonError("Parameter changed since inspection.", actual=before)
-        valid_type = {
-            "STRING": (str,),
-            "INTEGER": (int,),
-            "DOUBLE": (float, int),
-            "BOOL": (bool,),
-        }.get(parameter_type, ())
-        if type(value) not in valid_type or isinstance(value, float) and not isfinite(value):
-            raise CreosonError(f"Specify a value of Creo parameter type {parameter_type}.")
         client.call(
             "parameter", "set",
-            {"file": model, "name": name, "type": parameter_type, "value": value, "no_create": item is not None},
+            {"file": model, "name": name, "type": kind, "value": value, "no_create": item is not None},
             write=True,
         )
         return _verified_value(client, "parameter", "paramlist", model, name, before, value)
@@ -192,7 +210,8 @@ def import_model(client: CreosonClient, args: dict) -> dict:
 
 EXPORT_EXTENSIONS = {
     "STEP": ".stp", "IGES": ".igs", "NEUTRAL": ".neu", "DXF": ".dxf",
-    "PDF": ".pdf", "JPEG": ".jpg", "BMP": ".bmp", "TIFF": ".tiff",
+    "PDF": ".pdf", "PDF3D": ".pdf", "JPEG": ".jpg", "BMP": ".bmp", "TIFF": ".tiff",
+    "VRML": ".wrl", "PV": ".pvz",
 }
 
 
@@ -209,6 +228,11 @@ def export_file(client: CreosonClient, args: dict, format_: str | None = None) -
     if format_ == "PDF":
         function = "export_pdf"
         data["sheet_range"] = args.get("sheet_range", "all")
+    elif format_ == "PDF3D":
+        function = "export_3dpdf"
+        for key in ("height", "width", "dpi", "sheet_range"):
+            if key in args:
+                data[key] = args[key]
     elif format_ in ("JPEG", "BMP", "TIFF"):
         function = "export_image"
         data = {"file": model, "filename": destination.name, "type": format_}

@@ -1,4 +1,4 @@
-"""Serve Creo automation tools and an optional native Toolkit tool provider."""
+"""Serve the CAD-Agent-Hub Creo interface over MCP stdio."""
 
 from __future__ import annotations
 
@@ -8,11 +8,18 @@ import json
 from contextlib import AsyncExitStack
 from pathlib import Path
 
+from jsonschema import ValidationError, validate
 from mcp import ClientSession, types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
-from . import __version__, creoson_extended, windchill, windchill_workflows
+from . import __version__, native as native_tools, windchill, windchill_workflows
+from . import (
+    assembly_workflows, design_variants, document_workflows, drawing_workflows, exchange_workflows, geometry_toolkit,
+    model_workflows, native_extensions, session_modeling,
+    skeleton_tools,
+    variant_workflows, workspace_workflows,
+)
 from .catalog import TOOLS, schema
 from .creoson import CreosonClient, CreosonError
 from .providers import Provider, discover, parse_provider, start_provider
@@ -38,6 +45,7 @@ def _result(data: dict, *, error: bool = False) -> types.CallToolResult:
 def create_server(
     creoson: CreosonClient, native: ClientSession | None = None,
     providers: dict[str, Provider] | None = None,
+    skeleton_runner: Path | None = None,
 ) -> Server:
     server = Server("creo-agent-mcp", version=__version__)
     providers = dict(providers or {})
@@ -47,94 +55,108 @@ def create_server(
         tool.name: tool
         for tool in (
             _diagnostic_tool(
-                "creo_mcp_status",
-                "Check CREOSON connectivity and whether the optional native MCP was initialized. "
-                "Use native session status or an active model read for live CAD evidence.",
+                "creo_session_health",
+                "Check whether the primary Creo connection responds and which optional functions are configured.",
             ),
             _diagnostic_tool(
-                "creo_mcp_capabilities",
-                "List tools by backend. Discovery is separate from live Creo session verification.",
+                "creo_session_capabilities",
+                "List available Creo tools grouped by workflow.",
             ),
         )
     }
-    builtins = {
-        **local_tools, **{name: creoson_extended.canonical_tool(entry.tool) for name, entry in TOOLS.items()},
-        **creoson_extended.PUBLIC_TOOLS, **windchill.TOOLS, **windchill_workflows.TOOLS,
+    session_tools = {
+        **TOOLS, **assembly_workflows.TOOLS, **drawing_workflows.TOOLS, **document_workflows.TOOLS,
+        **exchange_workflows.TOOLS, **design_variants.TOOLS,
+        **model_workflows.TOOLS, **variant_workflows.TOOLS, **workspace_workflows.TOOLS,
+        **skeleton_tools.tools(skeleton_runner),
+        **geometry_toolkit.tools(skeleton_runner),
     }
-    native_routes: dict[str, tuple[ClientSession, str, types.Tool]] = {}
+    builtins = {
+        **local_tools, **{name: entry.tool for name, entry in session_tools.items()},
+        **windchill.TOOLS, **windchill_workflows.TOOLS,
+    }
+    optional_tools = {**native_tools.TOOLS, **native_extensions.TOOLS, **session_modeling.TOOLS}
+    discovery_lock = asyncio.Lock()
+    routes: dict[str, native_tools.Adapter] | None = None
 
-    def provider_status() -> dict:
-        return {label: {"initialized": provider.session is not None, "error": provider.error}
-                for label, provider in providers.items()}
-
-    async def discover_native() -> dict[str, tuple[ClientSession, str, types.Tool]]:
-        routes = {}
-        for label, provider in providers.items():
-            if provider.session is None:
-                continue
-            try:
-                found = await discover(provider.session, label,
-                                       set(builtins) | set(creoson_extended.MERGED_ALIASES) | set(routes))
-            except Exception as error:
-                provider.error = f"Tool discovery failed ({type(error).__name__})."
-                continue
-            provider.error = None
-            routes.update({name: (provider.session, original, tool) for name, (original, tool) in found.items()})
-        native_routes.clear()
-        native_routes.update(routes)
-        return routes
+    async def discover_native() -> dict[str, native_tools.Adapter]:
+        nonlocal routes
+        async with discovery_lock:
+            if routes is not None:
+                return routes
+            found = {}
+            for provider in providers.values():
+                if provider.session is None:
+                    continue
+                try:
+                    available = await discover(provider.session)
+                except Exception:
+                    continue
+                adapter = native_tools.Adapter(provider.session, available)
+                if native_tools.JOB_OPS <= available and "creo_build_submit" not in found:
+                    for name in native_tools.BUILD_TOOLS:
+                        found[name] = adapter
+                    if set(native_tools.START_OPS.values()) <= available:
+                        found["creo_build_start_document"] = adapter
+                    if native_tools.ATTACH_OP in available:
+                        found["creo_assembly_insert_snapshot"] = adapter
+                    if native_tools.LIBRARY_OP in available:
+                        for name in native_tools.LIBRARY_TOOLS:
+                            found[name] = adapter
+                    for name, route in native_extensions.TOOL_ROUTES.items():
+                        companion = {"creo_build_deliver_export": "creo_export_model",
+                                     "creo_document_review_editable_copy": "creo_adopt_file"}.get(name)
+                        if route.operation in available and (companion is None or companion in available):
+                            found[name] = adapter
+                if native_tools.LIVE_OP in available:
+                    found.setdefault("creo_inspect_active_geometry", adapter)
+                for name, route in session_modeling.TOOL_ROUTES.items():
+                    if set(route.required_operations) <= available:
+                        found.setdefault(name, adapter)
+            routes = found
+            return routes
 
     @server.list_tools()
     async def list_tools() -> list[types.Tool]:
-        return [*builtins.values(), *(entry[2] for entry in (await discover_native()).values())]
+        return [*builtins.values(), *(optional_tools[name] for name in await discover_native())]
 
-    @server.call_tool()
+    @server.call_tool(validate_input=False)
     async def call_tool(name: str, arguments: dict) -> types.CallToolResult:
-        if name == "creo_mcp_status":
+        tool = builtins.get(name) or optional_tools.get(name)
+        if tool is None:
+            return _result({"error": f"Unknown tool: {name}"}, error=True)
+        if name in optional_tools and name not in await discover_native():
+            return _result({"error": f"Tool unavailable in this Creo connection: {name}"}, error=True)
+        try:
+            validate(arguments, tool.inputSchema)
+        except ValidationError as error:
+            return _result({"error": f"Input validation error: {error.message}"}, error=True)
+        if name == "creo_session_health":
+            routes = await discover_native()
             status = {
-                "native_mcp_initialized": any(provider.session is not None for provider in providers.values()),
-                "native_providers": provider_status(),
-                "windchill_odata_configured": windchill.configured(),
-                "creo_configured_major_version": creoson.creo_version,
+                "native_build_available": "creo_build_submit" in routes,
+                "active_geometry_available": "creo_inspect_active_geometry" in routes,
+                "native_skeleton_available": "creo_assembly_create_skeleton" in session_tools,
+                "plm_configured": windchill.configured(),
+                "configured_creo_major_version": creoson.creo_version,
             }
             try:
-                status["creoson_reports_creo_running"] = await asyncio.to_thread(creoson.is_creo_running)
-                status["creoson_api_responding"] = True
-            except CreosonError as error:
-                status["creoson_reports_creo_running"] = None
-                status["creoson_api_responding"] = False
-                status["creoson_error"] = str(error)
+                status["creo_running_reported"] = await asyncio.to_thread(creoson.is_creo_running)
+                status["session_api_responding"] = True
+            except CreosonError:
+                status["creo_running_reported"] = None
+                status["session_api_responding"] = False
             return _result(status)
-        if name == "creo_mcp_capabilities":
-            native_tools = await discover_native()
-            return _result({
-                "tool_count": len(builtins) + len(native_tools),
-                "built_in_tool_count": len(builtins),
-                "creoson_tools": list(TOOLS),
-                "creoson_extended_tools": list(creoson_extended.PUBLIC_TOOLS),
-                "creoson_merged_aliases": creoson_extended.MERGED_ALIASES,
-                "windchill_tools": [*windchill.TOOLS, *windchill_workflows.TOOLS],
-                "windchill_odata_configured": windchill.configured(),
-                "native_tools": list(native_tools),
-                "native_providers": provider_status(),
-                "native_mcp_initialized": any(provider.session is not None for provider in providers.values()),
-            })
-        if name in TOOLS:
+        if name == "creo_session_capabilities":
+            groups: dict[str, list[str]] = {}
+            for name in sorted([*builtins, *await discover_native()]):
+                group = name.split("_", 2)[1]
+                groups.setdefault(group, []).append(name)
+            return _result({"tool_count": sum(map(len, groups.values())), "workflows": groups,
+                            "plm_configured": windchill.configured()})
+        if name in session_tools:
             try:
-                if creoson_extended.ADVANCED_OPTIONS in arguments and name in creoson_extended.MERGES:
-                    data = await asyncio.to_thread(
-                        creoson_extended.execute_advanced, creoson, name, arguments[creoson_extended.ADVANCED_OPTIONS]
-                    )
-                else:
-                    data = await asyncio.to_thread(TOOLS[name].execute, creoson, arguments)
-                return _result(data)
-            except CreosonError as error:
-                return _result({"error": str(error), **error.details}, error=True)
-        if name in creoson_extended.TOOLS:
-            try:
-                execute = (creoson_extended.execute_legacy_alias if name in creoson_extended.MERGED_ALIASES
-                           else creoson_extended.execute)
-                return _result(await asyncio.to_thread(execute, creoson, name, arguments))
+                return _result(await asyncio.to_thread(session_tools[name].execute, creoson, arguments))
             except CreosonError as error:
                 return _result({"error": str(error), **error.details}, error=True)
         if name in windchill.TOOLS:
@@ -148,13 +170,15 @@ def create_server(
                 return _result(data)
             except (CreosonError, windchill.WindchillError) as error:
                 return _result({"error": str(error), **getattr(error, "details", {})}, error=True)
-        route = native_routes.get(name)
-        if route is None:
-            route = (await discover_native()).get(name)
-        if route is None:
-            return _result({"error": f"Unknown tool: {name}"}, error=True)
-        session, original, _ = route
-        return await session.call_tool(original, arguments)
+        adapter = (await discover_native())[name]
+        try:
+            if name in native_extensions.TOOLS:
+                return _result(await native_extensions.execute(name, arguments, adapter))
+            if name in session_modeling.TOOLS:
+                return _result(await session_modeling.execute(name, arguments, adapter))
+            return _result(await native_tools.execute(name, arguments, adapter))
+        except native_tools.NativeError as error:
+            return _result({"error": str(error), **error.details}, error=True)
 
     return server
 
@@ -162,6 +186,7 @@ def create_server(
 async def run(
     creoson_url: str, native_config: Path | None, creo_version: int | None = None,
     provider_configs: dict[str, Path] | None = None,
+    skeleton_runner: Path | None = None,
 ) -> None:
     creoson = CreosonClient(creoson_url, creo_version=creo_version)
     try:
@@ -175,7 +200,7 @@ async def run(
                     providers[label] = Provider(await start_provider(stack, path))
                 except Exception as error:
                     providers[label] = Provider(error=f"Provider startup failed ({type(error).__name__}).")
-            server = create_server(creoson, native, providers)
+            server = create_server(creoson, native, providers, skeleton_runner)
             async with stdio_server() as (read, write):
                 await server.run(read, write, server.create_initialization_options())
     finally:
@@ -189,6 +214,7 @@ def main() -> None:
     parser.add_argument("--provider", action="append", default=[], metavar="NAME=PATH",
                         help="Add a named stdio provider from a local JSON launch config (repeatable)")
     parser.add_argument("--creo-version", type=int, help="Connected Creo major version for CREOSON operations")
+    parser.add_argument("--toolkit-skeleton-helper", type=Path, help="Path to the local Creo Toolkit skeleton executable")
     options = parser.parse_args()
     if options.creo_version is not None and options.creo_version < 1:
         parser.error("--creo-version must be a positive major version")
@@ -201,7 +227,12 @@ def main() -> None:
         if label in providers:
             parser.error(f"Duplicate provider name: {label}")
         providers[label] = path
-    asyncio.run(run(options.creoson_url, options.native_config, options.creo_version, providers))
+    runner = options.toolkit_skeleton_helper or skeleton_tools.default_runner()
+    if runner is not None:
+        runner = runner.resolve()
+        if not runner.is_file():
+            parser.error("--toolkit-skeleton-helper must be an existing executable")
+    asyncio.run(run(options.creoson_url, options.native_config, options.creo_version, providers, runner))
 
 
 if __name__ == "__main__":

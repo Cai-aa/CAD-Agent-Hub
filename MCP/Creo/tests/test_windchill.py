@@ -25,7 +25,7 @@ class WindchillTests(unittest.TestCase):
             return httpx.Response(200, json={"value": [{"ID": PART}]})
 
         with patch.object(windchill, "_client", return_value=self.client(respond)):
-            result = windchill.execute("creo_windchill_search_parts", {"query": "O'Ring", "limit": 5})
+            result = windchill.execute("creo_plm_search_parts", {"query": "O'Ring", "limit": 5})
         self.assertEqual(result["value"][0]["ID"], PART)
 
     def test_bom_uses_same_authenticated_session_and_nonce(self):
@@ -41,7 +41,7 @@ class WindchillTests(unittest.TestCase):
             return httpx.Response(200, json={"PartId": PART, "Components": []})
 
         with patch.object(windchill, "_client", return_value=self.client(respond)):
-            self.assertEqual(windchill.execute("creo_windchill_get_bom", {"part_oid": PART, "depth": 2})["PartId"], PART)
+            self.assertEqual(windchill.execute("creo_plm_get_bom", {"part_oid": PART, "depth": 2})["PartId"], PART)
 
     def test_exports_only_after_local_cad_identity_matches(self):
         with tempfile.TemporaryDirectory() as work:
@@ -55,11 +55,11 @@ class WindchillTests(unittest.TestCase):
                 with patch.object(windchill_workflows.operations, "open_model", return_value={"write_accepted": True}):
                     with patch.object(windchill_workflows.operations, "export_file", return_value={"file_verified": True}) as export:
                         arguments = {"part_oid": PART, "model_directory": str(path), "destination": str(path / "sample.stp")}
-                        result = windchill_workflows.execute(creoson, "creo_windchill_export_creo_step", arguments)
+                        result = windchill_workflows.execute(creoson, "creo_plm_export_creo_step", arguments)
                         self.assertTrue(result["export"]["file_verified"])
                         creoson.call.return_value["dirname"] = str(path.parent)
                         with self.assertRaises(CreosonError):
-                            windchill_workflows.execute(creoson, "creo_windchill_export_creo_step", arguments)
+                            windchill_workflows.execute(creoson, "creo_plm_export_creo_step", arguments)
                         export.assert_called_once()
 
     @staticmethod

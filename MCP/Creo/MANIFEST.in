@@ -1,0 +1,6 @@
+include README.zh-CN.md
+include docs/validation.md
+include native/build-toolkit.ps1
+include native/skeleton.c
+include native/geometry.c
+include native/geometry.h

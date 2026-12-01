@@ -6,25 +6,30 @@ import re
 from pathlib import Path
 
 from . import operations, windchill
-from .catalog import DESTINATION, DIRECTORY, STRING
+from .catalog import BOOLEAN, DESTINATION, DIRECTORY, STRING
 from .creoson import CreosonClient, CreosonError
 from .windchill import WindchillError
 
 
 LOCAL_MODEL = {**windchill.OID, "model_directory": DIRECTORY, "cad_document_oid": STRING}
+FETCH = {"download_if_missing": BOOLEAN}
 REQUIRED = ("part_oid", "model_directory")
 TOOLS = {tool.name: tool for tool in (
     windchill._tool("open_creo_model", "Open a Windchill part's associated Creo model from a local directory.",
-                    LOCAL_MODEL, REQUIRED, writes=True),
+                    {**LOCAL_MODEL, **FETCH}, REQUIRED, writes=True),
     windchill._tool("export_creo_step", "Open the linked local Creo model and export it as a verified STEP file.",
-                    {**LOCAL_MODEL, "destination": DESTINATION}, (*REQUIRED, "destination"), writes=True),
+                    {**LOCAL_MODEL, **FETCH, "destination": DESTINATION}, (*REQUIRED, "destination"), writes=True),
+    windchill._tool("export_creo_pdf", "Resolve a compatible Windchill drawing and export its native Creo sheets to PDF.",
+                    {**windchill.CAD_OID, **FETCH, "drawing_oid": STRING, "model_directory": DIRECTORY,
+                     "destination": DESTINATION, "sheet_range": STRING},
+                    ("cad_document_oid", "model_directory", "destination"), writes=True),
     windchill._tool("analyze_dependencies", "Read a Windchill BOM and inspect the associated local Creo models.",
                     {**LOCAL_MODEL, **windchill.BOM_OPTIONS,
                      "max_models": windchill._bounded_integer(50, 10)}, REQUIRED, writes=True),
 )}
 
 
-def _resolve_cad(part: dict, directory: Path, cad_oid: str | None) -> tuple[dict, str]:
+def _resolve_cad(part: dict, directory: Path, cad_oid: str | None, *, local_only=True) -> tuple[dict, str]:
     choices = {}
     files = {entry.name.casefold() for entry in directory.iterdir() if entry.is_file()}
     for association in part.get("PartDocAssociations") or []:
@@ -36,11 +41,46 @@ def _resolve_cad(part: dict, directory: Path, cad_oid: str | None) -> tuple[dict
             continue
         name = filename.casefold()
         prefix = f"{name}."
-        if name in files or any(entry.startswith(prefix) and entry[len(prefix):].isdigit() for entry in files):
+        if (not local_only or name in files
+            or any(entry.startswith(prefix) and entry[len(prefix):].isdigit() for entry in files)):
             choices[(doc.get("ID"), name)] = (doc, filename)
     if len(choices) != 1:
         raise WindchillError("Expected one associated local Creo model. Check the folder or specify cad_document_oid.")
     return next(iter(choices.values()))
+
+
+def _local_copy(directory, filename):
+    name = filename.casefold()
+    return any(entry.is_file() and (entry.name.casefold() == name or re.fullmatch(
+        re.escape(name) + r"\.\d+", entry.name.casefold())) for entry in directory.iterdir())
+
+
+def _stage_if_needed(oid, directory, filename, allow_download):
+    if _local_copy(directory, filename):
+        return None
+    if not allow_download or not isinstance(oid, str):
+        raise WindchillError("The associated native file is missing from the selected directory.")
+    with windchill._client() as client:
+        return windchill.stage_cad_content(client, oid, directory, expected_name=filename)
+
+
+def _drawing_pdf(creoson, directory, arguments):
+    with windchill._client() as client:
+        data = windchill.cad_drawings(client, arguments["cad_document_oid"])
+    expected = arguments.get("drawing_oid")
+    matches = [row for row in data["drawings"] if expected is None or row.get("ID") == expected]
+    if len(matches) != 1 or not data["complete"] and expected is None:
+        raise WindchillError("Select the ID of one compatible related engineering drawing.")
+    drawing = matches[0]
+    filename = windchill._filename(drawing.get("FileName"))
+    if not filename.lower().endswith(".drw"):
+        raise WindchillError("The associated file is not a native Creo drawing.")
+    staged = _stage_if_needed(drawing.get("ID"), directory, filename, arguments.get("download_if_missing", False))
+    with creoson.transaction:
+        opened = _open(creoson, directory, filename, False)
+        exported = operations.export_file(creoson, {"model": filename, "destination": arguments["destination"],
+                                                     "sheet_range": arguments.get("sheet_range", "all")}, format_="PDF")
+    return {"cad_document": data["model"], "drawing": drawing, "staged": staged, **opened, "export": exported}
 
 
 def _open(creoson: CreosonClient, directory: Path, filename: str, activate: bool) -> dict:
@@ -80,10 +120,12 @@ def execute(creoson: CreosonClient, name: str, arguments: dict) -> dict:
     if not directory.is_absolute() or not directory.is_dir():
         raise WindchillError("Specify an existing absolute local model directory.")
     directory = directory.resolve()
+    if name == "creo_plm_export_creo_pdf":
+        return _drawing_pdf(creoson, directory, arguments)
     part_oid = arguments["part_oid"]
     cad_oid = arguments.get("cad_document_oid")
-    if name == "creo_windchill_analyze_dependencies":
-        structure = windchill.execute("creo_windchill_get_bom", arguments)
+    if name == "creo_plm_analyze_dependencies":
+        structure = windchill.execute("creo_plm_get_bom", arguments)
         ids = list(dict.fromkeys([part_oid, *_part_ids(structure)]))
         max_models = arguments.get("max_models", 10)
         inspected = {}
@@ -95,10 +137,19 @@ def execute(creoson: CreosonClient, name: str, arguments: dict) -> dict:
         return {"structure": structure, "models": inspected, "omitted_model_count": max(0, len(ids) - max_models)}
 
     part = windchill.cad_associations(part_oid)
-    doc, filename = _resolve_cad(part, directory, cad_oid)
+    download = arguments.get("download_if_missing", False)
+    try:
+        doc, filename = _resolve_cad(part, directory, cad_oid)
+    except WindchillError:
+        if not download:
+            raise
+        doc, filename = _resolve_cad(part, directory, cad_oid, local_only=False)
+    staged = _stage_if_needed(doc.get("ID"), directory, filename, download)
     with creoson.transaction:
         result = {"part": part, "cad_document": doc, **_open(creoson, directory, filename, True)}
-        if name == "creo_windchill_export_creo_step":
+        if staged:
+            result["staged"] = staged
+        if name == "creo_plm_export_creo_step":
             result["export"] = operations.export_file(creoson, {
                 "model": filename, "destination": arguments["destination"], "format": "STEP",
             })

@@ -1,12 +1,12 @@
-# Creo Parametric MCP
+# CAD-Agent-Hub Creo MCP
 
 [中文说明](README.zh-CN.md)
 
-Version 0.4.1 has **177 built-in tools**, including 2 MCP diagnostics, 42 core CREOSON tools, 126 additional CREOSON tools, and 7 Windchill tools. The same MCP entry point can also connect to multiple Creo Toolkit providers. [Local validation record](docs/validation.md)
+Inspect, edit and assemble Creo models, then deliver verified CAD files through a single MCP interface. The interface uses CAD-Agent-Hub tool names, modeling steps and result fields. The installed Creo connections supply the underlying operations.
 
-## Install and run
+## Install and connect
 
-In PowerShell, from this directory, use Python 3.10 or newer.
+In PowerShell, from the `MCP/Creo` directory, use Python 3.10 or newer.
 
 ```powershell
 python -m venv .venv
@@ -14,74 +14,111 @@ python -m venv .venv
 & .\.venv\Scripts\creo-agent-mcp.exe --help
 ```
 
-Start CREOSON with the Java Free API and Java runtime appropriate for the installed Creo release. The default endpoint is `http://127.0.0.1:9056/creoson`. Set `--creoson-url` for another loopback port. CREOSON is optional when using only native tools.
-
-Example Codex configuration. Replace the executable path with the absolute path on your machine.
+For live session tools, start the CREOSON service and Creo. Its default local address is `http://127.0.0.1:9056/creoson`. Set the major version to the installed Creo release. Regeneration, assembly insertion and feature-state changes use this setting.
 
 ```toml
 [mcp_servers.creo]
-command = 'C:\path\to\CAD-Agent-Hub\MCP\Creo\.venv\Scripts\creo-agent-mcp.exe'
+command = 'C:\CAD\CAD-Agent-Hub\MCP\Creo\.venv\Scripts\creo-agent-mcp.exe'
 args = ['--creo-version', '13']
 ```
 
-Set `--creo-version` to the major version of the connected Creo installation. Regeneration, component insertion, and suppression or resumption use this setting. With Creo 7 and later, the MCP sends the version to CREOSON once per session before the first affected operation. If CREOSON restarts, reconnect the MCP client to obtain a fresh CREOSON session.
-
-## Tool groups
-
-| Task | Available operations |
-| --- | --- |
-| Session and models | Connection and tool discovery, model list, active model, working directory, model info, opening errors, open, activate, save, backup |
-| Geometry and model data | Features, dimensions, parameters, relations, units, mass properties, bounding box, surfaces, edges, materials, layers, and views |
-| Parameter-driven changes | Set dimensions and parameters with readback, suppress or resume a feature by ID, regenerate |
-| Assembly and variants | Component hierarchy and transforms, CSYS-constrained insertion, simplified representations, Family Table instances and rows |
-| Drawings | Create from a template, place a general view, read referenced models, views and sheets, export PDF |
-| Exchange | Import STEP, IGES, Neutral, or Creo View as imported geometry. Export STEP, IGES, DXF, Neutral, or a model image |
-| Extended CREOSON | `creo_creoson_api_*` covers materials and unit systems, feature and Family Table maintenance, relations, drawing sheets and projected views, notes and symbols, assembly, additional exchanges, Creo session management, and Windchill workspaces |
-| Windchill WRS | `creo_windchill_*` searches parts, reads part details, linked documents and multi-level BOMs, opens associated local Creo models, exports STEP, and checks dependencies |
-
-Start with `creo_mcp_status`, `creo_mcp_capabilities`, and `creo_creoson_active_model`. For a dimension change, read `creo_creoson_dimensions` and pass the observed value as `expected_value` to `creo_creoson_set_dimension`. Regenerate and inspect the result before calling `creo_creoson_save_model`. Export tools verify a non-empty output file at the requested path. Use Creo's current working directory for model images and CREOSON's export extensions, such as `.stp`, `.igs`, and `.jpg`. For a write with `write_outcome: unknown`, inspect Creo before deciding whether to retry.
-
-### Consolidated CREOSON tools
-
-Use the core names for model open, save, regeneration, feature and dimension queries, edits, assembly, and export. Standard arguments retain the core tool's checks. Pass `creoson_options` by itself for batch options or other fields specific to the CREOSON endpoint. That mode returns the CREOSON response, which may omit the standard mode's additional readback or file verification.
-
-For example, call `creo_creoson_dimensions` with `{"creoson_options":{"file":"plate.prt","names":["d0","d1"]}}` to filter by a list. The advanced feature-state input takes either `creoson_options.suppress` or `creoson_options.resume`. `creo_mcp_capabilities` reports all 26 names and their replacements under `creoson_merged_aliases`. The aliases still accept their original arguments and are omitted from tool discovery.
-
-## Native modeling
-
-Toolkit providers require a matching Creo SDK and licenses. Give each provider a separate stdio launch JSON that points to its installed program and working directory.
-
-```json
-{
-  "command": "C:/CAD/CreoToolkit/bin/provider.exe",
-  "args": [],
-  "cwd": "C:/CAD/CreoToolkit"
-}
-```
-
-Add this argument array to the Codex configuration.
+For native modeling, give the MCP a JSON launch profile for an installed Toolkit connection whose SDK matches your Creo version. A profile contains `command`, `args` and, if needed, `cwd` and `env`. Replace the paths with your own.
 
 ```toml
 args = ['--creo-version', '13', '--provider', 'modeling=C:\CAD\creo-toolkit.json']
 ```
 
-Repeat `--provider` to add a backend. Its tools use the `creo_<provider>_` prefix. `--native-config` accepts one provider with its original tool names. `creo_mcp_capabilities` lists the tools found and provider status. Use the backend's session check to confirm live Creo connectivity before modeling. Verify changes by inspecting features and checking the save/reopen result.
+Repeat `--provider` to enable different connection capabilities. Restart the MCP client after changing the launch arguments. Use `creo_session_capabilities` to list the enabled workflows, `creo_session_health` to check the connection and `creo_session_active_model` to identify the active document.
 
-## Windchill configuration
+## Model workflows
 
-Set `CREO_WINDCHILL_ODATA_URL` in the server process environment to the site's HTTPS OData root, for example `https://windchill.example/Windchill/servlet/odata`. Authenticate with `CREO_WINDCHILL_TOKEN` or with both `CREO_WINDCHILL_USER` and `CREO_WINDCHILL_PASSWORD`. The CREOSON Windchill workspace authorization tool also uses the user and password environment variables.
+| Task | Starting point |
+| --- | --- |
+| Review a solid | `creo_inspect_model_summary` collects document identity, unit system and envelope. Set `include_mass` to add mass properties. Individual inspection tools cover features, dimensions, surfaces, edges, parameters and relations. |
+| Revise a dimension | Read `creo_inspect_dimensions`, pass the observed value as `expected_value` to `creo_edit_dimension`, then regenerate and save the explicitly named document. Parameter and feature-state edits also return readback evidence. |
+| Review or add components | `creo_assembly_tree` lists component paths. `creo_assembly_transform` uses those paths. `creo_assembly_insert` places a component by matched coordinate systems. |
+| Prepare a drawing | Create a drawing from a template, place a general view, inspect sheets or views and deliver a PDF with `creo_exchange_pdf`. |
+| Exchange files | `creo_exchange_import` creates imported geometry. `creo_exchange_model` verifies the requested STEP, IGES, DXF or Neutral file. Use the Creo working directory for image output. |
+| Revise several values | `creo_edit_dimension_batch` and `creo_edit_parameter_batch` check all targets and expected values before writing. They report completed changes if work stops and read the values again when regeneration is requested. |
+| Lay out a drawing | `creo_drawing_project_views` creates several projected views from a checked parent. Other tools manage sheet insertion, activation, formats and scale. |
+| Review materials and variants | `creo_material_assign` verifies the assigned material. `creo_family_compare_instances` and `creo_family_update_cells` compare or revise selected family columns. |
+| Verify assembly occurrences | `creo_assembly_place_constrained` accepts several constraints and reads back the new occurrence and its transform. `creo_assembly_compare_quantities` compares two assembly inventories. |
 
-Search by business number or name, then pass the returned WTPart object ID to retrieve details, BOMs, or documents. The combined tools also take a local directory containing the native Creo files. They match the associated `RelatedCADDoc.FileName` and accept `cad_document_oid` to choose between multiple matches. Dependency analysis returns the Windchill structure and model-level results, including individual local read failures. [PTC Product Management domain](https://support.ptc.com/help/windchill_rest_services/r2.7/en/windchill_rest_services/prodmgmtdomain.html)
+For named-document operations, include the Creo extension, for example `housing.prt`. If a write returns `write_outcome: unknown`, inspect the model before retrying.
 
-## Compatibility
+## Build and deliver native geometry
 
-| Creo release | CREOSON inspection | Native Toolkit |
-| --- | --- | --- |
-| 3–8 | Legacy target. Match the CREOSON build and Java runtime to the release. | Evaluate an adapter on a matching SDK when a required legacy release is available. |
-| 9–12 | Main target for cross-version inspection. | Use the provider's tested operations and exact build matrix. |
-| 13.x | CREOSON 3.0.2 declares Creo 13 Java 25 support. Validate the exact datecode. | Validate SDK build, session attach, native feature creation, and save/reopen separately. |
-| Later releases | The same MCP entry point can be evaluated with an updated backend. | A current SDK and live operation results are needed. |
+Submit an ordered build with `creo_build_submit`. The following example creates a 30 × 12 × 4 mm plate. Its profile ID links the two steps.
 
-The stdio suite uses simulated backends to check representative reads, writes and readback, version negotiation, file verification, and native tool forwarding. Live validation records the Creo build, the session connection, the operations exercised, and save/reopen results for native writes.
+```json
+{
+  "target": {"new_part": "sensor_plate"},
+  "steps": [
+    {"kind": "profile", "id": "footprint", "plane": "XY", "shapes": [
+      {"kind": "rectangle", "corner_a_mm": [0, 0], "corner_b_mm": [30, 12]}
+    ]},
+    {"kind": "pad", "id": "plate", "profile": "footprint", "length_mm": 4}
+  ],
+  "acceptance": {"solid": true, "volume_mm3": 1440}
+}
+```
 
-[PTC Toolkit documentation](https://www.ptc.com/en/support/help/creo_toolkit)
+Profiles accept rectangles, circles and segments. Build steps include additive pads, subtractive pockets and bores, turns, blends, sweeps, rounds, bevels, radial repeats and first walls or flanges for sheet metal. A pocket or bore cuts against the profile plane's positive normal, so choose the profile offset for the intended entry face. Start an assembly or sheet metal document with `creo_build_start_document`.
+
+1. Poll `creo_build_job` with the returned `job_key`. Check `state`, `verified_reopen` and the reported measurements.
+2. Use `creo_build_review` with the returned `model_key` to see the last saved snapshot. Use that snapshot's `revision` when submitting more steps against the same model.
+3. Use `creo_build_deliver` with the verified job key and a new absolute `.prt` or `.asm` path to copy the model. The result includes the byte count and SHA-256 digest.
+
+Version 0.6 adds sketch arcs, offset planes, two-plane datum axes, linear patterns, drilled holes and counterbores, shells, drafts and sheet-metal bend state steps. Query saved features, edges, faces and datum IDs through `creo_build_reference_index` before selecting references. To insert a saved part into a managed assembly, use `creo_assembly_insert_snapshot` with the source model key and the target assembly revision.
+
+Version 0.7 extends the ordered build contract.
+
+| Task | Steps |
+| --- | --- |
+| Create datums or reinforcement | `datum_points`, `datum_frame` and `reinforcing_rib` |
+| Mirror or duplicate geometry | `mirror_geometry` mirrors a part or selected quilts. `duplicate_geometry` copies and transforms quilts or bodies in the same part. |
+| Work with quilts | `fill_profile`, `offset_surface`, `trim_surface`, `join_surfaces` and `project_curve_to_surface` |
+| Work with solids | `thicken_surface`, `enclose_solid` and `combine_bodies`. A pad can start a populated body with `separate_body`. |
+| Delete reviewed features | `remove_features` uses saved feature IDs and the target model revision. Dependent features are included by explicit request. |
+| Place a user-defined feature | Scan a local `.gph` with `creo_build_scan_library`, read inputs with `creo_build_library_prompts`, then submit `place_library_feature`. |
+
+Query bodies, quilts and feature-owned items with `creo_build_reference_index`. Use `surface_step` to refer to a planar fill earlier in the same plan. After trimming, offsetting or joining quilts, read the resulting saved `quilt_id` before editing it again.
+
+`creo_inspect_active_geometry` reads the active model directly when a live geometry connection is available. See the [validation record](docs/validation.md) for the operations verified on the local installation.
+
+## Extended modeling and delivery
+
+| Workflow | Main entry points |
+|---|---|
+| Advanced sketches and holes | `creo_build_submit` accepts ellipses, splines, NURBS, construction geometry, dimensions and constraints. Native hole steps support through depth, countersinks and hole-table threads. Use `creo_sketch_replace_curves` to edit existing sketch geometry and the feature group and move tools to organize the tree. |
+| Airfoils and surfaces | `creo_airfoil_add_section`, `creo_airfoil_update_section` and `creo_airfoil_build_blade` handle symmetric airfoils. The `creo_surface_*` tools include lofts, boundary fills, quilt rounds, seam review and curvature sampling. |
+| Skeletons and sheet metal | Create or resize rectangular base walls with `creo_sheet_create_planar_base` and `creo_sheet_resize_planar_base`. An in-process connection also supports driving a wall from skeleton dimensions, flipping a base wall or offsetting an outline. These three operations recycle older versions of their affected models when called with `recycle_previous_versions: true`. |
+| Assemblies | Use `creo_assembly_insert_batch` for a revision-checked placement plan. Other tools update constraints, remove or color occurrences, and capture or rebuild assemblies. Supply explicit component and geometry mappings when rebuilding. |
+| Drawings | Start a managed drawing with `creo_drawing_start_native`. Add general views, projected views, editable tables and shown model dimensions. Session drawing tools also remove sheets, views and model associations. |
+| Variants and copies | `creo_variant_review_plan` and `creo_variant_apply_plan` check expected values and regenerate multi-model edits. `creo_document_review_copy_source` and `creo_document_create_editable_copy` create a separate working copy from a reviewed native file. |
+| Exchange | The exchange tools include VRML, Creo View, 3D PDF, plot output, Pro/PROGRAM import and export, and Mapkey execution. Use `creo_build_export_native_result` and `creo_build_deliver_export` for native STL and verified assembly ZIP deliveries. |
+
+Tool availability depends on the connected backends. Session window, layer, Family Table, annotation and workspace tools use CREOSON. Inspect native jobs with `creo_build_job`. Reconnect the MCP client and call `creo_session_capabilities` to see the active catalog.
+On a fresh native connection, use `creo_inspect_native_connection` and wait for `connected: true` before submitting a build. See the [added tool catalog](docs/expanded-tools.md) for individual entries.
+
+## Native assembly skeletons
+
+Use `creo_assembly_create_skeleton` to create a standard skeleton in a named assembly loaded in the running Creo session. You can supply a loaded `.prt` template or create an empty skeleton. The helper reads the assembly back and verifies the Creo skeleton subtype. An existing skeleton with the requested name returns its verified state. A different existing skeleton causes the request to stop. Save the skeleton and assembly to persist the change.
+
+Build with the matching PTC Pro/TOOLKIT SDK from an x64 PowerShell session with `cl.exe` available.
+
+```powershell
+& .\native\build-toolkit.ps1 -SdkRoot 'C:\PTC\Creo\Common Files\protoolkit' -CreoCommonFiles 'C:\PTC\Creo\Common Files'
+```
+
+An MCP running from the source tree detects the compiled helper in `build/native`. For a separately installed MCP, pass the executable's absolute path to `--toolkit-skeleton-helper`. Keep the generated JSON profile and local runtime libraries beside the executable. Use `creo_assembly_inspect_skeleton` on a loaded assembly to check its current skeleton. These tools require an attachable Creo session and a license supporting skeletons.
+
+The current Toolkit helper also enables `creo_body_create_empty`, `creo_body_partition` and `creo_document_shrinkwrap` for models loaded in Creo. Body partition takes a datum plane or quilt. Shrinkwrap generates a separate part using a surface subset for a part source or a merged solid for an assembly source. Save the resulting live models to persist the changes.
+
+## PLM setup
+
+Set `CREO_WINDCHILL_ODATA_URL` to the site's HTTPS OData root in the MCP process environment. Use `CREO_WINDCHILL_TOKEN` or both `CREO_WINDCHILL_USER` and `CREO_WINDCHILL_PASSWORD`. Start with `creo_plm_search_parts` to find a part, then use its object ID to read part details, documents or a BOM. The combined Creo tools match the linked CAD filename to the local source file before opening or exporting it.
+
+Workspace tools use the Windchill session already signed in through Creo. Start with `creo_workspace_review` before creating or selecting a workspace or auditing checkout status.
+
+Use `creo_plm_list_cad_drawings` for compatible drawings and `creo_plm_export_creo_pdf` to open a matching drawing from a local directory and export its sheets. `creo_plm_stage_cad_content` saves primary files when the site offers a direct download. The compatible open and export tools can request the download with `download_if_missing`. Retrieve CAD models and dependencies whose site only supports workspace retrieval before using them in these workflows.
