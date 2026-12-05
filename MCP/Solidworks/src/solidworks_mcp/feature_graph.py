@@ -17,6 +17,8 @@ SUPPORTED_KINDS = {
     "cut_loft",
     "reference_plane_offset",
     "reference_plane_points",
+    "reference_plane_coincident",
+    "reference_plane_angle",
     "reference_axis",
     "circular_pattern",
     "fillet",
@@ -61,6 +63,9 @@ def _sketch_entities(value: Any, name: str) -> list[dict[str, Any]]:
             entity["radius_mm"] = require_positive(
                 entity.get("radius_mm"), f"{prefix}.radius_mm"
             )
+            entity["construction"] = bool(entity.get("construction", False))
+        elif kind == "point":
+            entity["position"] = _point(entity.get("position"), f"{prefix}.position")
         elif kind == "arc":
             entity["center"] = _point(entity.get("center"), f"{prefix}.center")
             entity["start"] = _point(entity.get("start"), f"{prefix}.start")
@@ -307,6 +312,29 @@ def compile_feature_graph(graph: dict[str, Any]) -> list[dict[str, Any]]:
                 operation="reference_plane_offset",
                 base_plane=base_plane,
                 offset_mm=offset_mm,
+            )
+        elif kind == "reference_plane_coincident":
+            base_plane = feature.get("base_plane", "Top Plane")
+            if not isinstance(base_plane, str) or not base_plane:
+                raise ContractError(f"features[{index}].base_plane must be a string")
+            step.update(
+                operation="reference_plane_coincident",
+                base_plane=base_plane,
+            )
+        elif kind == "reference_plane_angle":
+            base_plane = feature.get("base_plane", "Front Plane")
+            if not isinstance(base_plane, str) or not base_plane:
+                raise ContractError(f"features[{index}].base_plane must be a string")
+            angle_deg = require_finite(feature.get("angle_deg", 0.0), "angle_deg")
+            if angle_deg == 0.0 or abs(angle_deg) >= 360.0:
+                raise ContractError(
+                    f"features[{index}].angle_deg must be non-zero and less than 360 degrees"
+                )
+            step.update(
+                operation="reference_plane_angle",
+                base_plane=base_plane,
+                axis=_reference(feature.get("axis"), seen, f"features[{index}].axis"),
+                angle_deg=angle_deg,
             )
         elif kind == "reference_axis":
             planes = feature.get("planes")

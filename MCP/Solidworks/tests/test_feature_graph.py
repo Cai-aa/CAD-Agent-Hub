@@ -177,6 +177,54 @@ class FeatureGraphTests(unittest.TestCase):
                 ],
             })
 
+    def test_compiles_angular_reference_plane_from_existing_axis(self) -> None:
+        plan = compile_feature_graph({
+            "version": "1.0",
+            "features": [
+                {"name": "Part", "kind": "new_part"},
+                {
+                    "name": "RocketAxis",
+                    "kind": "reference_axis",
+                    "planes": ["Front Plane", "Right Plane"],
+                },
+                {
+                    "name": "LegPlane",
+                    "kind": "reference_plane_angle",
+                    "base_plane": "Front Plane",
+                    "axis": "RocketAxis",
+                    "angle_deg": 30,
+                },
+            ],
+        })
+        self.assertEqual(plan[-1]["operation"], "reference_plane_angle")
+        self.assertEqual(plan[-1]["axis"], "RocketAxis")
+        self.assertEqual(plan[-1]["angle_deg"], 30.0)
+
+    def test_compiles_coincident_plane_and_reference_layout_entities(self) -> None:
+        plan = compile_feature_graph({
+            "version": "1.0",
+            "features": [
+                {"name": "Part", "kind": "new_part"},
+                {
+                    "name": "PLANE_ENGINE_EXIT",
+                    "kind": "reference_plane_coincident",
+                    "base_plane": "Top Plane",
+                },
+                {
+                    "name": "Layout",
+                    "kind": "sketch",
+                    "plane": "PLANE_ENGINE_EXIT",
+                    "entities": [
+                        {"kind": "circle", "radius_mm": 2250, "construction": True},
+                        {"kind": "point", "position": [1350, 0]},
+                    ],
+                },
+            ],
+        })
+        self.assertEqual(plan[1]["operation"], "reference_plane_coincident")
+        self.assertTrue(plan[2]["entities"][0]["construction"])
+        self.assertEqual(plan[2]["entities"][1]["position"], [1350.0, 0.0])
+
 
 if __name__ == "__main__":
     unittest.main()

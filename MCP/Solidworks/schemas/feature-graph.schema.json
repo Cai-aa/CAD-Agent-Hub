@@ -72,6 +72,24 @@
             "radius_mm": {
               "type": "number",
               "exclusiveMinimum": 0
+            },
+            "construction": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "position"
+          ],
+          "properties": {
+            "kind": {
+              "const": "point"
+            },
+            "position": {
+              "$ref": "#/$defs/point"
             }
           }
         },
@@ -251,6 +269,8 @@
             "extrude",
             "reference_plane_points",
             "reference_plane_offset",
+            "reference_plane_coincident",
+            "reference_plane_angle",
             "cut_loft"
           ]
         },
@@ -318,8 +338,7 @@
           "exclusiveMinimum": 0
         },
         "angle_deg": {
-          "type": "number",
-          "exclusiveMinimum": 0
+          "type": "number"
         },
         "selector": {
           "$ref": "#/$defs/selector"
@@ -370,6 +389,35 @@
           "type": "string",
           "minLength": 1,
           "description": "Optional native feature-tree display name; Chinese by default on this host."
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "reference_plane_angle"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "angle_deg",
+          "axis"
+        ],
+        "properties": {
+          "angle_deg": {
+            "exclusiveMinimum": -360,
+            "exclusiveMaximum": 360,
+            "not": {
+              "const": 0
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "angle_deg": {
+            "exclusiveMinimum": 0
+          }
         }
       },
       "additionalProperties": true

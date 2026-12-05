@@ -354,6 +354,10 @@ def create_sketch(
                         center[1],
                         center[2],
                     )
+                    if segment is not None and entity.get("construction", False):
+                        segment.ConstructionGeometry = True
+                elif kind == "point":
+                    segment = manager.CreatePoint(*_point3(entity["position"]))
                 elif kind == "arc":
                     center = _point3(entity["center"])
                     start = _point3(entity["start"])
@@ -649,6 +653,54 @@ def reference_plane_offset(
     return rename_feature(feature, name)
 
 
+def reference_plane_coincident(
+    model: Any,
+    name: str,
+    base_plane: str,
+) -> Any:
+    """Create a separately named datum plane coincident with an exact base plane."""
+    select_plane(model, base_plane)
+    feature = model.FeatureManager.InsertRefPlane(
+        4,
+        0.0,
+        0,
+        0.0,
+        0,
+        0.0,
+    )
+    if feature is None:
+        raise RuntimeError(
+            f"SolidWorks failed to create coincident plane {name} from {base_plane}"
+        )
+    return rename_feature(feature, name)
+
+
+def reference_plane_angle(
+    model: Any,
+    name: str,
+    base_plane: str,
+    axis_name: str,
+    angle_deg: float,
+) -> Any:
+    """Create a plane at a signed angle to a base plane around an exact reference axis."""
+    select_plane(model, base_plane)
+    if not _select_by_id(model, axis_name, "AXIS", append=True, mark=1):
+        raise RuntimeError(f"Could not select angular-plane axis: {axis_name}")
+    feature = model.FeatureManager.InsertRefPlane(
+        16,
+        math.radians(float(angle_deg)),
+        4,
+        0.0,
+        0,
+        0.0,
+    )
+    if feature is None:
+        raise RuntimeError(
+            f"SolidWorks failed to create angular plane {name} from {base_plane} around {axis_name}"
+        )
+    return rename_feature(feature, name)
+
+
 def circular_pattern(
     model: Any,
     name: str,
@@ -730,10 +782,10 @@ def select_edges_by_geometry(model: Any, selector: dict[str, Any]) -> list[Any]:
     return selected
 
 
-def _select_edges(model: Any, edges: list[Any]) -> None:
+def _select_edges(model: Any, edges: list[Any], mark: int = 0) -> None:
     model.ClearSelection2(True)
     select_data = model.SelectionManager.CreateSelectData()
-    select_data.Mark = 0
+    select_data.Mark = int(mark)
     for edge in edges:
         if not bool(edge.Select4(True, select_data)):
             raise RuntimeError("SolidWorks failed to select an edge")
@@ -868,6 +920,20 @@ def execute_plan(
                     name,
                     step["base_plane"],
                     step["offset_mm"],
+                )
+            elif operation == "reference_plane_coincident":
+                reference_plane_coincident(
+                    model,
+                    name,
+                    step["base_plane"],
+                )
+            elif operation == "reference_plane_angle":
+                reference_plane_angle(
+                    model,
+                    name,
+                    step["base_plane"],
+                    step["axis"],
+                    step["angle_deg"],
                 )
             elif operation == "circular_pattern":
                 circular_pattern(

@@ -33,6 +33,13 @@ READ_OPERATIONS = {
     "get_material",
     "inspect_active",
     "inspect_relations",
+    "check_interference",
+    "inspect_assembly",
+    "list_component_faces",
+    "list_equations",
+    "list_mates",
+    "list_motion_studies",
+    "lookup_api",
     "bind_document",
     "activate_document",
 }

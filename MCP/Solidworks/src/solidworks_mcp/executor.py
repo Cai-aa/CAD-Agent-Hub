@@ -15,6 +15,7 @@ from .safety import (
 )
 from .file_safety import protected_output
 from .verification import verify_model, analytic_volume
+from .api_lookup import lookup_api as inspect_api_declaration
 from .com_runtime import SolidWorksSession
 from .config import Settings
 from .contracts import ContractError, require_text
@@ -23,7 +24,17 @@ from .modeling_rules import review_feature_graph
 from .gearbox import build_two_stage_reducer_graph
 from .involute_gear import build_involute_gear_graph, validate_gear_spec
 from .output_shaft import build_output_shaft_from_dwg_graph
+from .assembly import (
+    add_mate as create_assembly_mate,
+    check_interference as inspect_interference,
+    inspect_assembly as inspect_active_assembly,
+    insert_component as insert_assembly_component,
+    list_component_faces as inspect_component_faces,
+    list_mates as inspect_assembly_mates,
+    set_component_state as update_component_state,
+)
 from .interactive import (
+    add_shell,
     add_edge_feature,
     add_stepped_shaft_with_keyway,
     delete_feature,
@@ -52,6 +63,17 @@ from .metadata import (
     list_material_databases as inspect_material_databases,
     set_custom_properties as write_custom_properties,
 )
+from .motion import (
+    add_distance_motor as create_distance_motor,
+    create_motion_study as create_model_motion_study,
+    list_motion_studies as inspect_motion_studies,
+)
+from .parameters import (
+    list_equations as inspect_equations,
+    set_document_units as update_document_units,
+    set_global_variables as update_global_variables,
+)
+from .visual import set_visual_properties as update_visual_properties
 from .native_features import execute_plan, feature_names
 from .part_generators import build_parametric_part_graph
 from .primitives import build_sphere_graph
@@ -329,6 +351,28 @@ class SolidWorksExecutor:
         except Exception:
             pass
         return model
+
+    def _new_assembly_document(self, app: Any) -> Any:
+        template = self.settings.assembly_template
+        if not template.exists():
+            raise ContractError(f"SolidWorks assembly template does not exist: {template}")
+        created_model = app.NewDocument(str(template), 0, 0.0, 0.0)
+        if created_model is None:
+            raise RuntimeError("SolidWorks returned no assembly from NewDocument")
+        active_model = getattr(app, "ActiveDoc", None)
+        if active_model is not None and not same_com_object(active_model, created_model):
+            raise SafetyError(
+                "DOCUMENT_CHANGED",
+                "Active document is not the assembly just created",
+            )
+        model = active_model or created_model
+        self._active_document = model
+        try:
+            self._owned_document_titles.add(str(_com_value(model, "GetTitle")))
+        except Exception:
+            pass
+        return model
+
 
     def _open_documents(self, app: Any) -> list[Any]:
         try:
@@ -783,6 +827,7 @@ class SolidWorksExecutor:
                 "edit_sketch",
                 "delete_feature",
                 "add_edge_feature",
+                "add_shell",
                 "add_stepped_shaft_with_keyway",
             }
             recording = False
@@ -980,6 +1025,246 @@ class SolidWorksExecutor:
                 size_mm,
                 angle_deg,
                 rebuild,
+            ),
+        )
+
+    @request_operation
+    def lookup_api(self, request_id: str, interface: str, member: str) -> dict[str, Any]:
+        return self.session.execute(request_id, lambda app: inspect_api_declaration(app, interface, member))
+
+    @request_operation
+    def new_assembly(self, request_id: str, title: str = "Assembly") -> dict[str, Any]:
+        title = require_text(title, "title")
+        template = self.settings.assembly_template
+        if not template.exists():
+            raise ContractError(f"SolidWorks assembly template does not exist: {template}")
+
+        def action(app: Any) -> dict[str, Any]:
+            closed_previous = (
+                self._prepare_single_document_test(app)
+                if getattr(self.settings, "single_document_mode", False)
+                else []
+            )
+            model = self._new_assembly_document(app)
+            return {
+                "ok": True,
+                "document_title": str(_com_value(model, "GetTitle")),
+                "requested_title": title,
+                **self._bind_model(model),
+                "operation": "new_assembly",
+                "single_document_test_mode": getattr(self.settings, "single_document_mode", False),
+                "closed_previous_documents": closed_previous,
+            }
+        return self.session.execute(request_id, action)
+
+    @request_operation
+    def set_document_units(
+        self,
+        request_id: str,
+        unit_system: str = "MMGS",
+        decimal_places: int = 3,
+    ) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "set_document_units",
+            lambda model: update_document_units(model, unit_system, decimal_places),
+        )
+
+    @request_operation
+    def list_equations(self, request_id: str) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "list_equations",
+            inspect_equations,
+        )
+
+    @request_operation
+    def set_global_variables(
+        self,
+        request_id: str,
+        variables: list[dict[str, Any]],
+        configuration: str = "all",
+        configuration_names: list[str] | None = None,
+        rebuild: bool = True,
+    ) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "set_global_variables",
+            lambda model: update_global_variables(
+                model,
+                variables,
+                configuration,
+                configuration_names,
+                rebuild=rebuild,
+            ),
+        )
+
+    @request_operation
+    def add_shell(
+        self,
+        request_id: str,
+        feature_name: str,
+        reference_tokens: list[str],
+        thickness_mm: float,
+        outward: bool = False,
+        rebuild: bool = True,
+    ) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "add_shell",
+            lambda model: add_shell(
+                model,
+                feature_name,
+                reference_tokens,
+                thickness_mm,
+                outward,
+                rebuild,
+            ),
+        )
+
+    @request_operation
+    def inspect_assembly(self, request_id: str) -> dict[str, Any]:
+        return self._execute_on_active(request_id, "inspect_assembly", inspect_active_assembly)
+
+    @request_operation
+    def list_mates(self, request_id: str, limit: int) -> dict[str, Any]:
+        return self._execute_on_active(request_id, "list_mates", lambda model: inspect_assembly_mates(model, limit))
+
+    @request_operation
+    def list_component_faces(
+        self, request_id: str, component_name: str, surface_type: str, limit: int
+    ) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "list_component_faces",
+            lambda model: inspect_component_faces(model, component_name, surface_type, limit),
+        )
+
+    @request_operation
+    def insert_component(
+        self,
+        request_id: str,
+        path: str,
+        configuration: str | None = None,
+        position_mm: list[float] | None = None,
+        fixed: bool = False,
+    ) -> dict[str, Any]:
+        def action(app: Any) -> dict[str, Any]:
+            model = self._active_model(app)
+            if model is None:
+                raise RuntimeError("No active SolidWorks document")
+            try:
+                result = insert_assembly_component(
+                    app,
+                    model,
+                    path,
+                    configuration,
+                    position_mm,
+                    fixed=fixed,
+                )
+                self._require_active_instance(app, model)
+                return result
+            except Exception as exc:
+                self._recovery_required = True
+                raise SafetyError(
+                    "MUTATION_FAILED",
+                    str(exc),
+                    partial_changes_possible=True,
+                    automatic_retry=False,
+                    recovery_required=True,
+                ) from exc
+
+        return self.session.execute(request_id, action)
+
+    @request_operation
+    def set_component_state(self, request_id: str, component_name: str, **state: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "set_component_state",
+            lambda model: update_component_state(model, component_name, **state),
+        )
+
+    @request_operation
+    def add_mate(self, request_id: str, mate_type: str, references: list[dict[str, Any]], **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "add_mate",
+            lambda model: create_assembly_mate(model, mate_type, references, **options),
+        )
+
+    @request_operation
+    def check_interference(self, request_id: str, **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "check_interference",
+            lambda model: inspect_interference(model, **options),
+        )
+
+    @request_operation
+    def set_visual_properties(
+        self,
+        request_id: str,
+        rgb: list[int],
+        component_name: str | None = None,
+        **options: Any,
+    ) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "set_visual_properties",
+            lambda model: update_visual_properties(model, rgb, component_name, **options),
+        )
+
+    @request_operation
+    def list_motion_studies(self, request_id: str) -> dict[str, Any]:
+        return self._execute_on_active(request_id, "list_motion_studies", inspect_motion_studies)
+
+    @request_operation
+    def create_motion_study(
+        self,
+        request_id: str,
+        study_name: str,
+        study_type: str = "animation",
+        duration_seconds: float = 5.0,
+        activate: bool = True,
+    ) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "create_motion_study",
+            lambda model: create_model_motion_study(
+                model,
+                study_name,
+                study_type,
+                duration_seconds,
+                activate=activate,
+            ),
+        )
+
+    @request_operation
+    def add_distance_motor(
+        self,
+        request_id: str,
+        study_name: str,
+        motor_type: str,
+        direction_reference: dict[str, Any],
+        displacement: float,
+        start_time_seconds: float,
+        duration_seconds: float,
+        motor_name: str | None = None,
+        reverse_direction: bool = False,
+    ) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "add_distance_motor",
+            lambda model: create_distance_motor(
+                model,
+                study_name,
+                motor_type,
+                direction_reference,
+                displacement,
+                start_time_seconds,
+                duration_seconds,
+                motor_name=motor_name,
+                reverse_direction=reverse_direction,
             ),
         )
 

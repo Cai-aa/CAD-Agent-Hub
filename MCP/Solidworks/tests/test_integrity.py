@@ -220,6 +220,10 @@ class DocumentIntegrityTests(unittest.TestCase):
             self.executor.set_dimension("edit", "D1@Boss1", 20)
         self.assertEqual(self.model.dimension.value, 0.01)
 
+    def test_missing_token_refuses_assembly_mutation_before_com(self):
+        with self.assertRaisesRegex(SafetyError, "Bind the intended"):
+            self.executor.add_mate("mate", "coincident", [])
+
     def test_switching_document_refuses_edit(self):
         other = BoundModel("B.sldprt")
         self.app.ActiveDoc = other

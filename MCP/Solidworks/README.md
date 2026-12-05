@@ -98,11 +98,17 @@ Skill / AI planner
 - 删除特征、移动回退棒
 - 查询特征父子关系、面、边和草图关系
 - 使用持久引用令牌继续选择面/边并添加圆角或倒角
+- MMGS 文档单位、全局变量和角度基准面
+- 按持久引用面创建原生抽壳特征
+- 新建装配体、插入零件/子装配体、配置组件状态与柔性求解
+- 标准/限位/铰链配合、约束状态检查和干涉检查
+- 只读回查装配配合和引用，按组件实例查找平面或圆柱面，并将返回的面引用直接用于配合
+- 文档/组件颜色，以及 Motion Study 和定时直线/旋转位移马达
 - 高层参数化零件：方块、圆柱、管、法兰、阶梯轴
 
 ## 交互性能模式 / Interactive performance mode
 
-0.4 默认使用交互模式：
+0.5 默认使用交互模式：
 
 - 不再关闭或遍历其他打开文档
 - 不再默认执行完整特征树审计
@@ -125,7 +131,9 @@ $env:SOLIDWORKS_REDRAW_AFTER_OPERATION = 'true'
 
 - `solidworks_health_check`
 - `solidworks_operation_status`
+- `solidworks_operation_result`
 - `solidworks_connect`
+- `solidworks_lookup_api`
 - `solidworks_list_documents`
 - `solidworks_activate_document`
 - `solidworks_get_bounding_box`
@@ -141,7 +149,12 @@ $env:SOLIDWORKS_REDRAW_AFTER_OPERATION = 'true'
 - `solidworks_get_material`
 - `solidworks_assign_material`
 - `solidworks_create_part`
+- `solidworks_create_assembly`
+- `solidworks_set_document_units`
+- `solidworks_list_equations`
+- `solidworks_set_global_variables`
 - `solidworks_open_document`
+- `solidworks_bind_document`
 - `solidworks_save_active`
 - `solidworks_export_active`
 - `solidworks_inspect_active`
@@ -153,11 +166,42 @@ $env:SOLIDWORKS_REDRAW_AFTER_OPERATION = 'true'
 - `solidworks_inspect_relations`
 - `solidworks_select_references`
 - `solidworks_add_edge_feature`
+- `solidworks_add_shell`
+- `solidworks_inspect_assembly`
+- `solidworks_list_mates`
+- `solidworks_list_component_faces`
+- `solidworks_insert_component`
+- `solidworks_set_component_state`
+- `solidworks_add_mate`
+- `solidworks_check_interference`
+- `solidworks_set_visual_properties`
+- `solidworks_list_motion_studies`
+- `solidworks_create_motion_study`
+- `solidworks_add_distance_motor`
 - `solidworks_create_parametric_part`
 - `solidworks_compile_feature_graph`
+- `solidworks_review_feature_graph`
 - `solidworks_execute_feature_graph`
 - `solidworks_create_involute_spur_gear`
 - `solidworks_create_spur_gear`（旧版概念直边齿轮，仅兼容保留）
+
+## 装配配合 / Assembly mates
+
+1. 用 `solidworks_inspect_assembly` 读取精确组件实例名，再用 `solidworks_list_component_faces` 查找候选面。`surface_type` 支持 `all`、`plane` 和 `cylinder`。持久面引用需要先保存装配体。
+2. 将需要的 `mate_reference` 对象原样传入 `solidworks_add_mate` 的 `references`，并传入当前装配体绑定返回的 `document_token`。引用属于生成它的装配体和活动配置。
+3. 用 `solidworks_list_mates` 回查当前装配体自身的配合、抑制状态、错误码和参与的组件。
+
+Read the exact component instance names with `solidworks_inspect_assembly`, then query candidate faces with `solidworks_list_component_faces` in a saved assembly. Pass each returned `mate_reference` as an entry in `solidworks_add_mate.references` in the same assembly configuration, along with the assembly's bound `document_token`. Read back the mate with `solidworks_list_mates`.
+
+`solidworks_check_interference` 会核对 SolidWorks 报告的总数、组件明细及体积。`result_status` 为 `complete` 时可使用 `interference_count`。`incomplete` 时该字段为 `null`，可在 `issues` 查看原因。工具保留可读的明细及取得的 `reported_interference_count`。
+
+Use `interference_count` when `result_status` is `complete`. An `incomplete` result keeps readable rows and the reported count when available, and explains the missing evidence in `issues`.
+
+## COM API 查询 / COM API lookup
+
+启动 SolidWorks 后，调用 `solidworks_lookup_api` 并分别传入接口名和成员名，例如 `{"interface":"IFeature","member":"GetErrorCode2"}`。工具读取当前运行版本对应的本机类型库，返回参数方向、数据类型和官方帮助链接。也可查询枚举值，例如 `{"interface":"swMateType_e","member":"swMateDISTANCE"}`。
+
+With SolidWorks running, pass the exact interface and member as separate fields. The tool reads the installed core, constants and motion type libraries for the running version. A `found` result confirms that the library declares the member. The query does not invoke the member.
 
 ## 模型检查与取证 / Model inspection and evidence
 

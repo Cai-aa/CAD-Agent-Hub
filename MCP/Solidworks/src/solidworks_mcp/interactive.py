@@ -16,6 +16,7 @@ from .native_features import (
     _point3,
     _select_by_id,
     _select_edges,
+    _last_feature,
     boss_revolve,
     create_sketch,
     cut_extrude,
@@ -42,6 +43,37 @@ def _as_list(value: Any) -> list[Any]:
     if isinstance(value, (list, tuple)):
         return list(value)
     return [value]
+
+
+def add_shell(
+    model: Any,
+    feature_name: str,
+    reference_tokens: list[str],
+    thickness_mm: float,
+    outward: bool = False,
+    rebuild: bool = True,
+) -> dict[str, Any]:
+    """Shell the active part after selecting removable faces by persistent reference token."""
+    feature_name = require_text(feature_name, "feature_name")
+    thickness_mm = require_positive(thickness_mm, "thickness_mm")
+    selected = select_references(model, reference_tokens, selection_mark=1)
+    result = _com_value(model, "InsertFeatureShell", thickness_mm * MM, bool(outward))
+    if result is False:
+        raise RuntimeError("SolidWorks rejected the shell feature")
+    feature = _last_feature(model)
+    if feature is None:
+        raise RuntimeError("SolidWorks did not expose the created shell feature")
+    rename_feature(feature, feature_name)
+    if rebuild:
+        rebuild_model(model)
+    return {
+        "ok": True,
+        "feature": feature_name,
+        "thickness_mm": thickness_mm,
+        "outward": bool(outward),
+        "removed_face_count": selected["selected_count"],
+        "rebuild": bool(rebuild),
+    }
 
 
 def _feature_name(feature: Any) -> str:
@@ -410,7 +442,12 @@ def _resolve_token(model: Any, token: str) -> tuple[Any, int]:
         return result, 0
 
 
-def select_references(model: Any, reference_tokens: list[str]) -> dict[str, Any]:
+def select_references(
+    model: Any,
+    reference_tokens: list[str],
+    *,
+    selection_mark: int = 0,
+) -> dict[str, Any]:
     if not isinstance(reference_tokens, list) or not reference_tokens:
         raise ContractError("reference_tokens must be a non-empty array")
     entities = []
@@ -423,8 +460,8 @@ def select_references(model: Any, reference_tokens: list[str]) -> dict[str, Any]
             entities.append(entity)
     if errors:
         raise RuntimeError(f"Could not resolve persistent references: {errors}")
-    _select_edges(model, entities)
-    return {"ok": True, "selected_count": len(entities)}
+    _select_edges(model, entities, mark=selection_mark)
+    return {"ok": True, "selected_count": len(entities), "selection_mark": int(selection_mark)}
 
 
 def add_edge_feature(

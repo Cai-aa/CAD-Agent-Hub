@@ -664,6 +664,306 @@ def solidworks_add_edge_feature(
 
 
 @mcp.tool()
+def solidworks_lookup_api(interface: str, member: str, request_id: str | None = None) -> dict[str, Any]:
+    """Read an exact COM declaration from the running SolidWorks version's installed type libraries.
+
+    Accepts interface members such as IFeature.GetErrorCode2 and enum constants such as
+    swMateType_e.swMateDISTANCE. Returns declarations and versioned Help URLs without invoking the member.
+    """
+    return _result("lookup_api", lambda: executor.lookup_api(_request_id(request_id), interface, member))
+
+
+@mcp.tool()
+def solidworks_create_assembly(title: str = "Assembly", request_id: str | None = None) -> dict[str, Any]:
+    """Create an empty assembly from the configured .asmdot template."""
+    return _result("new_assembly", lambda: executor.new_assembly(_request_id(request_id), title))
+
+
+@mcp.tool()
+def solidworks_set_document_units(
+    unit_system: str = "MMGS",
+    decimal_places: int = 3,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Set the active document to the validated MMGS display preset."""
+    return _result(
+        "set_document_units",
+        lambda: executor.set_document_units(_request_id(request_id), unit_system, decimal_places),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_list_equations(request_id: str | None = None) -> dict[str, Any]:
+    """List document equations and identify global variables."""
+    return _result("list_equations", lambda: executor.list_equations(_request_id(request_id)))
+
+
+@mcp.tool()
+def solidworks_set_global_variables(
+    variables: list[dict[str, Any]],
+    configuration: str = "all",
+    configuration_names: list[str] | None = None,
+    rebuild: bool = True,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Create or update named numeric global variables with configuration scope and readback."""
+    return _result(
+        "set_global_variables",
+        lambda: executor.set_global_variables(
+            _request_id(request_id), variables, configuration, configuration_names, rebuild
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_add_shell(
+    feature_name: str,
+    reference_tokens: list[str],
+    thickness_mm: float,
+    outward: bool = False,
+    rebuild: bool = True,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Shell the active part, removing faces selected by persistent reference tokens."""
+    return _result(
+        "add_shell",
+        lambda: executor.add_shell(
+            _request_id(request_id), feature_name, reference_tokens, thickness_mm, outward, rebuild
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_inspect_assembly(request_id: str | None = None) -> dict[str, Any]:
+    """List components with suppression, visibility, flexibility, and constraint state."""
+    return _result("inspect_assembly", lambda: executor.inspect_assembly(_request_id(request_id)))
+
+
+@mcp.tool()
+def solidworks_list_mates(limit: int = 100, request_id: str | None = None) -> dict[str, Any]:
+    """Read the active assembly's own mates, suppression, feature errors, and referenced components."""
+    return _result("list_mates", lambda: executor.list_mates(_request_id(request_id), limit))
+
+
+@mcp.tool()
+def solidworks_list_component_faces(
+    component_name: str,
+    surface_type: str = "all",
+    limit: int = 100,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """Find faces on an exact part instance. Pass the returned mate_reference to add_mate.
+
+    Surface filters: all, plane, cylinder. References belong to the active assembly configuration.
+    """
+    return _result(
+        "list_component_faces",
+        lambda: executor.list_component_faces(_request_id(request_id), component_name, surface_type, limit),
+    )
+
+
+@mcp.tool()
+def solidworks_insert_component(
+    path: str,
+    configuration: str | None = None,
+    position_mm: list[float] | None = None,
+    fixed: bool = False,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Insert an existing native part or subassembly, then constrain it with mate tools."""
+    return _result(
+        "insert_component",
+        lambda: executor.insert_component(
+            _request_id(request_id), path, configuration, position_mm, fixed
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_set_component_state(
+    component_name: str,
+    fixed: bool | None = None,
+    visible: bool | None = None,
+    suppression: str | None = None,
+    solving: str | None = None,
+    referenced_configuration: str | None = None,
+    rebuild: bool = True,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Update one exact component's fixed, visible, suppression, flexible, or configuration state."""
+    return _result(
+        "set_component_state",
+        lambda: executor.set_component_state(
+            _request_id(request_id),
+            component_name,
+            fixed=fixed,
+            visible=visible,
+            suppression=suppression,
+            solving=solving,
+            referenced_configuration=referenced_configuration,
+            rebuild=rebuild,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_add_mate(
+    mate_type: str,
+    references: list[dict[str, Any]],
+    mate_name: str | None = None,
+    alignment: str = "closest",
+    flip: bool = False,
+    distance_mm: float = 0.0,
+    lower_limit_mm: float | None = None,
+    upper_limit_mm: float | None = None,
+    angle_deg: float = 0.0,
+    lower_limit_deg: float | None = None,
+    upper_limit_deg: float | None = None,
+    lock_rotation: bool = False,
+    rebuild: bool = True,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Create a standard, limit-distance, limit-angle, lock, or hinge mate.
+
+    Each reference accepts name + entity_type, or a mate_reference returned by
+    solidworks_list_component_faces for the same assembly. An optional mark defaults to 1.
+    """
+    return _result(
+        "add_mate",
+        lambda: executor.add_mate(
+            _request_id(request_id),
+            mate_type,
+            references,
+            mate_name=mate_name,
+            alignment=alignment,
+            flip=flip,
+            distance_mm=distance_mm,
+            lower_limit_mm=lower_limit_mm,
+            upper_limit_mm=upper_limit_mm,
+            angle_deg=angle_deg,
+            lower_limit_deg=lower_limit_deg,
+            upper_limit_deg=upper_limit_deg,
+            lock_rotation=lock_rotation,
+            rebuild=rebuild,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_check_interference(
+    treat_coincidence_as_interference: bool = False,
+    ignore_hidden_bodies: bool = True,
+    include_multibody_part_interferences: bool = True,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """Report assembly interferences with component names, volumes, and result completeness."""
+    return _result(
+        "check_interference",
+        lambda: executor.check_interference(
+            _request_id(request_id),
+            treat_coincidence_as_interference=treat_coincidence_as_interference,
+            ignore_hidden_bodies=ignore_hidden_bodies,
+            include_multibody_part_interferences=include_multibody_part_interferences,
+        ),
+    )
+
+
+@mcp.tool()
+def solidworks_set_visual_properties(
+    rgb: list[int],
+    component_name: str | None = None,
+    transparency: float = 0.0,
+    shininess: float = 0.35,
+    rebuild: bool = True,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Set basic document or component color, transparency, and shininess with readback."""
+    return _result(
+        "set_visual_properties",
+        lambda: executor.set_visual_properties(
+            _request_id(request_id),
+            rgb,
+            component_name,
+            transparency=transparency,
+            shininess=shininess,
+            rebuild=rebuild,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_list_motion_studies(request_id: str | None = None) -> dict[str, Any]:
+    """List motion studies, types, duration, active state, and feature counts."""
+    return _result(
+        "list_motion_studies", lambda: executor.list_motion_studies(_request_id(request_id))
+    )
+
+
+@mcp.tool()
+def solidworks_create_motion_study(
+    study_name: str,
+    study_type: str = "animation",
+    duration_seconds: float = 5.0,
+    activate: bool = True,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Create and configure an Animation, Basic Motion, or Motion Analysis study."""
+    return _result(
+        "create_motion_study",
+        lambda: executor.create_motion_study(
+            _request_id(request_id), study_name, study_type, duration_seconds, activate
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_add_distance_motor(
+    study_name: str,
+    motor_type: str,
+    direction_reference: dict[str, Any],
+    displacement: float,
+    start_time_seconds: float,
+    duration_seconds: float,
+    motor_name: str | None = None,
+    reverse_direction: bool = False,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Add a timed linear or rotary distance motor to an existing motion study."""
+    return _result(
+        "add_distance_motor",
+        lambda: executor.add_distance_motor(
+            _request_id(request_id),
+            study_name,
+            motor_type,
+            direction_reference,
+            displacement,
+            start_time_seconds,
+            duration_seconds,
+            motor_name,
+            reverse_direction,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
 def solidworks_add_stepped_shaft_with_keyway(
     axis_name: str = "GearAxis",
     bore_diameter_mm: float = 10.0,

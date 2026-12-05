@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from solidworks_mcp.interactive import (
+    add_shell,
     delete_feature,
     edit_sketch,
     inspect_relations,
@@ -119,6 +120,24 @@ class FakeSketchModel(FakeModel):
 
 
 class InteractiveTests(unittest.TestCase):
+    def test_add_shell_uses_persistent_face_selection_and_mm_conversion(self) -> None:
+        model = FakeModel()
+        model.InsertFeatureShell = lambda thickness, outward: setattr(
+            model, "shell_call", (thickness, outward)
+        )
+        shell_feature = FakeFeature("Shell1", "Shell")
+        with (
+            patch(
+                "solidworks_mcp.interactive.select_references",
+                return_value={"selected_count": 2},
+            ),
+            patch("solidworks_mcp.interactive._last_feature", return_value=shell_feature),
+        ):
+            result = add_shell(model, "TankShell", ["token-a", "token-b"], 2.5)
+        self.assertEqual(model.shell_call, (0.0025, False))
+        self.assertEqual(shell_feature.Name, "TankShell")
+        self.assertEqual(result["removed_face_count"], 2)
+
     def test_set_dimension_converts_mm_and_rebuilds_only_once(self) -> None:
         model = FakeModel()
         result = set_dimension(model, "D1@Boss1", 25.0, "mm")
