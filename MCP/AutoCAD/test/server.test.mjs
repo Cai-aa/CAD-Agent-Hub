@@ -33,6 +33,22 @@ test('MCP publishes its drawing contract and forwards target identity', async (t
   assert.deepEqual(tools.map(({ name }) => name), [
     'autocad_instances', 'autocad_status', 'autocad_inspect', 'autocad_draw', 'autocad_save_copy',
   ]);
+  const assertSchemaItemsAreNotArrays = (node, path = '') => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach((entry, index) => assertSchemaItemsAreNotArrays(entry, `${path}/${index}`));
+      return;
+    }
+    if ('items' in node) {
+      assert.equal(Array.isArray(node.items), false, `Draft-07 tuple array items at ${path}/items is rejected by Draft 2020-12 / DeepSeek APIs`);
+    }
+    for (const [key, value] of Object.entries(node)) {
+      assertSchemaItemsAreNotArrays(value, `${path}/${key}`);
+    }
+  };
+  for (const tool of tools) {
+    assertSchemaItemsAreNotArrays(tool.inputSchema, tool.name);
+  }
   assert.equal(tools[2].annotations.readOnlyHint, true);
   assert.equal(tools[3].annotations.readOnlyHint, false);
   const found = await client.callTool({ name: 'autocad_instances' });

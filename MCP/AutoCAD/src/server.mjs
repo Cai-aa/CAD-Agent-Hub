@@ -9,7 +9,7 @@ const drawing = {
   pid,
   drawing_id: z.string().regex(/^[0-9a-f]{32}$/).describe('Drawing identifier from autocad_status.'),
 };
-const point = z.tuple([z.number().finite(), z.number().finite()])
+const point = z.array(z.number().finite()).length(2)
   .describe('[x, y] in drawing units on the WCS XY plane.');
 const entity = z.discriminatedUnion('type', [
   z.object({ type: z.literal('line'), layer: layerName(), start: point, end: point }).strict(),
@@ -50,7 +50,7 @@ function action(handler) {
 }
 
 export function createServer({ call = callBridge, instances = listInstances, makePath = outputPath } = {}) {
-  const server = new McpServer({ name: 'cad-agent-hub-autocad', version: '0.1.0' });
+  const server = new McpServer({ name: 'cad-agent-hub-autocad', version: '0.1.1' });
   const readOnly = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
   const addOnly = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
