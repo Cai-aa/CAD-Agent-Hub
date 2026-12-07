@@ -1,25 +1,45 @@
 param(
-    [string]$AutoCADDir = 'C:\Program Files\Autodesk\AutoCAD 2024',
-    [string]$Template
+    [ValidateRange(2019, 2027)]
+    [int]$Year = 2024,
+    [ValidateSet('8', '10')]
+    [string]$Runtime,
+    [string]$AutoCADDir,
+    [string]$Template,
+    [string]$PluginDll
 )
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
+if (!$AutoCADDir) { $AutoCADDir = Join-Path $env:ProgramW6432 "Autodesk\AutoCAD $Year" }
 $console = Join-Path $AutoCADDir 'accoreconsole.exe'
 $testHostProject = Join-Path $PSScriptRoot 'host\AutoCAD.Agent.TestHost.csproj'
-$binaries = Join-Path $PSScriptRoot 'host\bin\Release\net48'
 $work = Join-Path $project ('outputs\core-test-' + [Guid]::NewGuid().ToString('N'))
+$binaries = Join-Path $work 'bin'
+if ($Year -in 2025, 2026 -and !$Runtime) {
+    throw 'Specify -Runtime 8 or -Runtime 10 for AutoCAD 2025 and 2026 according to its update level.'
+}
+$options = @("-p:AutoCADVersion=$Year", "-p:AutoCADDir=$AutoCADDir")
+if ($Runtime) { $options += "-p:AutoCADRuntime=$Runtime" }
+$series = (& dotnet msbuild $testHostProject -nologo -getProperty:AutoCADSeries @options)
+if ($LASTEXITCODE -ne 0 -or $series -notmatch '^\d+\.\d+$') { throw "Unable to resolve the build settings for AutoCAD $Year." }
 if (!$Template) {
-    $productData = Join-Path $env:LOCALAPPDATA 'Autodesk\AutoCAD 2024\R24.3'
-    $Template = Get-ChildItem -LiteralPath $productData -Filter 'acadiso.dwt' -Recurse |
+    $productData = Join-Path $env:LOCALAPPDATA "Autodesk\AutoCAD $Year\R$series"
+    $Template = Get-ChildItem -LiteralPath $productData -Filter 'acadiso.dwt' -Recurse -ErrorAction SilentlyContinue |
         Select-Object -First 1 -ExpandProperty FullName
 }
 if (!(Test-Path -LiteralPath $console -PathType Leaf) -or !$Template -or !(Test-Path -LiteralPath $Template -PathType Leaf)) {
-    throw 'AutoCAD 2024 Core Console and an acadiso.dwt metric template are required. Pass -AutoCADDir or -Template as needed.'
+    throw "AutoCAD $Year Core Console and an acadiso.dwt metric template are required. Pass -AutoCADDir or -Template as needed."
 }
 
-& dotnet build $testHostProject -c Release --nologo "-p:AutoCADDir=$AutoCADDir"
+& dotnet build $testHostProject -c Release --nologo -o $binaries @options
 if ($LASTEXITCODE -ne 0) { throw 'The AutoCAD test host failed to build.' }
+if ($PluginDll) {
+    $testPlugin = Join-Path $binaries 'AutoCAD.Agent.dll'
+    Copy-Item -LiteralPath $PluginDll -Destination $testPlugin
+    if ((Get-FileHash -LiteralPath $PluginDll).Hash -ne (Get-FileHash -LiteralPath $testPlugin).Hash) {
+        throw 'The Core Console test plugin differs from the supplied build.'
+    }
+}
 
 $isolate = Join-Path $work 'profile'
 New-Item -ItemType Directory -Path $isolate -Force | Out-Null
@@ -70,7 +90,7 @@ try {
     }
     if (!(Test-Path -LiteralPath $ready)) { throw 'Core Console did not start the test bridge.' }
 
-    & node (Join-Path $PSScriptRoot 'live.mjs') $process.Id 'four-hole-plate.dwg'
+    & node (Join-Path $PSScriptRoot 'live.mjs') $process.Id 'four-hole-plate.dwg' $series
     if ($LASTEXITCODE -ne 0) { throw 'The MCP end-to-end test failed.' }
     Set-Content -LiteralPath (Join-Path $work 'done') -Value 'done'
     if (!$process.WaitForExit(12000)) { throw 'Core Console did not exit after verifying the DWG.' }

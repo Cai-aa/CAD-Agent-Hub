@@ -19,7 +19,7 @@ export class BridgeError extends Error {
 
 function requireWindows() {
   if (process.platform !== 'win32') {
-    throw new BridgeError('WINDOWS_REQUIRED', 'The AutoCAD 2024 bridge requires Windows.');
+    throw new BridgeError('WINDOWS_REQUIRED', 'The AutoCAD bridge requires Windows.');
   }
 }
 
@@ -42,7 +42,7 @@ async function targetPid(pid) {
       instances.length ? 'AMBIGUOUS_INSTANCE' : 'BRIDGE_NOT_FOUND',
       instances.length
         ? 'Multiple AutoCAD bridges are available. Specify pid.'
-        : 'Load AutoCAD.Agent.dll with NETLOAD and run CADAGENTSTATUS in AutoCAD 2024.',
+        : 'Load the AutoCAD.Agent.dll for your AutoCAD release with NETLOAD and run CADAGENTSTATUS.',
       { pids: instances },
     );
   }

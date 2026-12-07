@@ -7,6 +7,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const pid = Number(process.argv[2]);
 assert(Number.isSafeInteger(pid) && pid > 0, 'Supply the PID of a disposable AutoCAD session with a blank drawing.');
 const filename = process.argv[3] ?? `four-hole-plate-${Date.now()}.dwg`;
+const expectedSeries = process.argv[4];
 const client = new Client({ name: 'autocad-live-test', version: '1.0.0' });
 const transport = new StdioClientTransport({
   command: process.execPath,
@@ -36,7 +37,9 @@ try {
   assert(pids.includes(pid), `No bridge for PID ${pid}. Found ${pids.join(', ')}.`);
   const initial = await invoke('status', { pid });
   assert.equal(initial.pid, pid);
-  assert.match(initial.acadver, /^R?24\.3/);
+  const series = /^R?((?:23\.[01]|24\.[0-3]|25\.[01]|26\.0))(?!\d)/.exec(initial.acadver)?.[1];
+  assert(series, `Unexpected AutoCAD release: ${initial.acadver}`);
+  if (expectedSeries) assert.equal(series, expectedSeries);
   assert(initial.document, 'Open a blank metric drawing first.');
   assert.equal(initial.document.insunits, 4, 'The test drawing must use millimeters.');
   assert.equal(initial.document.read_only, false);

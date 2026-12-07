@@ -8,7 +8,6 @@ using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Runtime.CompilerServices;
 using Autodesk.AutoCAD.Runtime;
 using Application = Autodesk.AutoCAD.ApplicationServices.Core.Application;
@@ -107,7 +106,11 @@ namespace CadAgentHub.AutoCAD
             security.AddAccessRule(new PipeAccessRule(
                 new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl,
                 AccessControlType.Deny));
+#if NETFRAMEWORK
             pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1,
+#else
+            pipe = NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, 1,
+#endif
                 PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 8192, 8192, security);
             listener = Task.Run(() => Listen(shutdown.Token));
         }
@@ -131,7 +134,7 @@ namespace CadAgentHub.AutoCAD
 
         private async Task Listen(CancellationToken token)
         {
-            var json = new JavaScriptSerializer { MaxJsonLength = MaxBytes, RecursionLimit = 24 };
+            var json = new WireJson();
             while (!token.IsCancellationRequested)
             {
                 var accepted = false;
@@ -158,7 +161,7 @@ namespace CadAgentHub.AutoCAD
             }
         }
 
-        private async Task Reply(JavaScriptSerializer json, CancellationToken token)
+        private async Task Reply(WireJson json, CancellationToken token)
         {
             object response;
             try
@@ -169,7 +172,7 @@ namespace CadAgentHub.AutoCAD
                     readTimeout.CancelAfter(TimeSpan.FromSeconds(5));
                     message = await ReadLine(readTimeout.Token).ConfigureAwait(false);
                 }
-                var request = json.DeserializeObject(message) as Dictionary<string, object>;
+                var request = json.Parse(message) as Dictionary<string, object>;
                 if (request == null || !request.TryGetValue("method", out var methodValue)
                     || !(methodValue is string method) || !request.TryGetValue("args", out var argValue)
                     || !(argValue is Dictionary<string, object> args))

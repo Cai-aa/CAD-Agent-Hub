@@ -1,0 +1,83 @@
+<Project>
+  <PropertyGroup>
+    <AutoCADVersion Condition="'$(AutoCADVersion)' == ''">2024</AutoCADVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <LangVersion>7.3</LangVersion>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2019'">
+    <AutoCADSeries>23.0</AutoCADSeries>
+    <AutoCADSdkVersion>23.0.0</AutoCADSdkVersion>
+    <TargetFramework>net47</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2020'">
+    <AutoCADSeries>23.1</AutoCADSeries>
+    <AutoCADSdkVersion>23.1.0</AutoCADSdkVersion>
+    <TargetFramework>net47</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2021'">
+    <AutoCADSeries>24.0</AutoCADSeries>
+    <AutoCADSdkVersion>24.0.0</AutoCADSdkVersion>
+    <TargetFramework>net48</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2022'">
+    <AutoCADSeries>24.1</AutoCADSeries>
+    <AutoCADSdkVersion>24.1.51000</AutoCADSdkVersion>
+    <TargetFramework>net48</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2023'">
+    <AutoCADSeries>24.2</AutoCADSeries>
+    <AutoCADSdkVersion>24.2.0</AutoCADSdkVersion>
+    <TargetFramework>net48</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2024'">
+    <AutoCADSeries>24.3</AutoCADSeries>
+    <AutoCADSdkVersion>24.3.0</AutoCADSdkVersion>
+    <TargetFramework>net48</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2025'">
+    <AutoCADSeries>25.0</AutoCADSeries>
+    <AutoCADSdkVersion>25.0.1</AutoCADSdkVersion>
+    <AutoCADCoreSdkVersion Condition="'$(AutoCADRuntime)' != '10'">25.0.0</AutoCADCoreSdkVersion>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AutoCADRuntime Condition="'$(AutoCADRuntime)' == ''">8</AutoCADRuntime>
+    <AutoCADSdkVersion Condition="'$(AutoCADRuntime)' == '10'">25.0.2</AutoCADSdkVersion>
+    <TargetFramework Condition="'$(AutoCADRuntime)' == '10'">net10.0-windows</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2026'">
+    <AutoCADSeries>25.1</AutoCADSeries>
+    <AutoCADSdkVersion>25.1.0</AutoCADSdkVersion>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AutoCADRuntime Condition="'$(AutoCADRuntime)' == ''">8</AutoCADRuntime>
+    <AutoCADSdkVersion Condition="'$(AutoCADRuntime)' == '10'">25.1.1</AutoCADSdkVersion>
+    <TargetFramework Condition="'$(AutoCADRuntime)' == '10'">net10.0-windows</TargetFramework>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(AutoCADVersion)' == '2027'">
+    <AutoCADSeries>26.0</AutoCADSeries>
+    <AutoCADSdkVersion>26.0.0</AutoCADSdkVersion>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AutoCADRuntime Condition="'$(AutoCADRuntime)' == ''">10</AutoCADRuntime>
+  </PropertyGroup>
+  <PropertyGroup>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net48</TargetFramework>
+    <AutoCADCoreSdkVersion Condition="'$(AutoCADCoreSdkVersion)' == ''">$(AutoCADSdkVersion)</AutoCADCoreSdkVersion>
+    <UseWindowsForms Condition="'$(AutoCADRuntime)' != ''">true</UseWindowsForms>
+    <AutoCADDir Condition="'$(AutoCADVersion)' == '2024' And '$(AutoCADDir)' == '' And '$(UseAutoCADNuGet)' != 'true' And Exists('$(ProgramW6432)\Autodesk\AutoCAD 2024\accoremgd.dll')">$(ProgramW6432)\Autodesk\AutoCAD 2024</AutoCADDir>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(AutoCADDir)' != ''">
+    <Reference Include="AcCoreMgd" HintPath="$(AutoCADDir)\accoremgd.dll" Private="false" />
+    <Reference Include="AcMgd" HintPath="$(AutoCADDir)\acmgd.dll" Private="false" />
+    <Reference Include="AcDbMgd" HintPath="$(AutoCADDir)\acdbmgd.dll" Private="false" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(AutoCADDir)' == '' And '$(AutoCADSdkVersion)' != ''">
+    <PackageReference Include="AutoCAD.NET" Version="[$(AutoCADSdkVersion)]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="AutoCAD.NET.Core" Version="[$(AutoCADCoreSdkVersion)]" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="AutoCAD.NET.Model" Version="[$(AutoCADCoreSdkVersion)]" IncludeAssets="compile" PrivateAssets="all" />
+  </ItemGroup>
+  <Target Name="CheckAutoCADReferences" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(AutoCADSdkVersion)' == ''" Text="Select an AutoCAD version from 2019 through 2027." />
+    <Error Condition="'$(AutoCADRuntime)' != '' And '$(AutoCADVersion)' &lt; '2025'" Text="AutoCADRuntime applies to AutoCAD 2025 through 2027." />
+    <Error Condition="('$(AutoCADVersion)' == '2025' Or '$(AutoCADVersion)' == '2026') And '$(AutoCADRuntime)' != '8' And '$(AutoCADRuntime)' != '10'" Text="AutoCAD 2025 and 2026 require AutoCADRuntime=8 or 10." />
+    <Error Condition="'$(AutoCADVersion)' == '2027' And '$(AutoCADRuntime)' != '10'" Text="AutoCAD 2027 requires AutoCADRuntime=10." />
+    <Error Condition="'$(AutoCADDir)' != '' And (!Exists('$(AutoCADDir)\accoremgd.dll') Or !Exists('$(AutoCADDir)\acmgd.dll') Or !Exists('$(AutoCADDir)\acdbmgd.dll'))" Text="AutoCADDir must contain the selected AutoCAD version's AcCoreMgd.dll, AcMgd.dll, and AcDbMgd.dll." />
+  </Target>
+</Project>
