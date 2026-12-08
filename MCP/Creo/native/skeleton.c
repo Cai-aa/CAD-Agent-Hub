@@ -7,6 +7,7 @@
 #include <ProMdl.h>
 #include <ProSkeleton.h>
 #include "geometry.h"
+#include "modeling.h"
 
 int valid_name(const wchar_t *text, size_t maximum)
 {
@@ -114,14 +115,16 @@ int wmain(int argc, wchar_t **argv)
     int inspect = argc == 3 && wcscmp(argv[1], L"inspect") == 0;
     int create = (argc == 4 || argc == 5) && wcscmp(argv[1], L"create") == 0;
     int geometry = argc >= 3 && geometry_command(argv[1]);
+    int json_mode = modeling_json_command(argc, argv);
 
     if (argc == 2 && wcscmp(argv[1], L"protocol") == 0) {
-        puts("{\"ok\":true,\"protocol\":2}");
+        puts("{\"ok\":true,\"protocol\":3}");
         return 0;
     }
-    if ((!inspect && !create && !geometry) || !valid_name(argv[2], PRO_MDLNAME_SIZE - 1) ||
-        (create && (!valid_name(argv[3], 31) ||
-                    (argc == 5 && !valid_name(argv[4], PRO_MDLNAME_SIZE - 1))))) {
+    if (!json_mode &&
+        ((!inspect && !create && !geometry) || !valid_name(argv[2], PRO_MDLNAME_SIZE - 1) ||
+         (create && (!valid_name(argv[3], 31) ||
+                     (argc == 5 && !valid_name(argv[4], PRO_MDLNAME_SIZE - 1)))))) {
         fail("input", PRO_TK_BAD_INPUTS, 0);
         return 0;
     }
@@ -132,7 +135,9 @@ int wmain(int argc, wchar_t **argv)
         return 0;
     }
 
-    if (geometry)
+    if (json_mode)
+        run_modeling_json();
+    else if (geometry)
         run_geometry(argc, argv);
     else {
         wcscpy_s(assembly_name, PRO_MDLNAME_SIZE, argv[2]);

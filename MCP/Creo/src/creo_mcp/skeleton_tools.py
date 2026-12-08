@@ -26,6 +26,26 @@ ERRORS = {
     "partition_body": "Creo could not split or trim the body with the supplied reference.",
     "shrinkwrap": "Creo could not create and verify a shrinkwrap part.",
     "shrinkwrap_readback": "Creo did not return any qualifying shrinkwrap geometry.",
+    "reference": "Creo Toolkit could not resolve the requested model reference.",
+    "section": "The 2D sketch section failed closure or solver validation.",
+    "datum_plane_offset": "Creo Toolkit could not create the offset datum plane.",
+    "extrude_init": "Creo Toolkit could not initialize the extrude sketch plane.",
+    "extrude_extract": "Creo Toolkit could not extract the extrude element tree.",
+    "extrude_create": "Creo Toolkit could not complete the extrude feature.",
+    "pattern_create": "Creo Toolkit could not create the requested feature pattern.",
+    "edge_round": "Creo Toolkit could not create the requested edge round.",
+    "edge_chamfer": "Creo Toolkit could not create the requested edge chamfer.",
+    "revolve_init": "Creo Toolkit could not initialize the revolve sketch plane.",
+    "revolve_extract": "Creo Toolkit could not extract the revolve element tree.",
+    "revolve_create": "Creo Toolkit could not complete the revolve feature.",
+    "hole_create": "Creo Toolkit could not create the requested hole feature.",
+    "assembly_cutout_init": "Creo Toolkit could not initialize the assembly cutout sketch plane.",
+    "assembly_cutout_extract": "Creo Toolkit could not extract the assembly cutout element tree.",
+    "assembly_cutout_create": "Creo Toolkit could not complete the assembly cutout feature.",
+    "regenerate": "Creo regeneration failed after creating the feature.",
+    "feature_failed": "The created feature is not active or failed regeneration.",
+    "part_create": "Creo Toolkit could not create the new part.",
+    "save": "Creo Toolkit could not save the model.",
 }
 
 
@@ -62,6 +82,33 @@ def helper_protocol(runner: Path | None) -> int:
         return 0
 
 
+def _parse_helper_reply(stdout: bytes, *, writes: bool, unknown_stages: tuple[str, ...] = ()) -> dict:
+    try:
+        reply = next(json.loads(line) for line in reversed(stdout.splitlines()) if line.startswith(b'{'))
+    except (ValueError, StopIteration) as error:
+        unknown = {"write_outcome": "unknown"} if writes else {}
+        raise CreosonError("The local Creo Toolkit helper did not return a usable result.", **unknown) from error
+    unknown = {"write_outcome": "unknown"} if writes else {}
+    if not isinstance(reply, dict) or type(reply.get("ok")) is not bool:
+        raise CreosonError("The local Creo Toolkit helper returned an invalid result.", **unknown)
+    if not reply["ok"]:
+        stage = reply.get("stage")
+        stage = stage if isinstance(stage, str) else None
+        details = {"stage": stage, "toolkit_code": reply.get("toolkit_code")}
+        for extra in ("feature_id", "feature_status", "status_flags", "error_items"):
+            if extra in reply:
+                details[extra] = reply[extra]
+        if reply.get("created") is True:
+            details["write_accepted"] = True
+        elif writes and stage in unknown_stages:
+            details["write_outcome"] = "unknown"
+        message = reply.get("message")
+        if not isinstance(message, str) or not message:
+            message = ERRORS.get(stage, "Creo Toolkit could not complete the operation.")
+        raise CreosonError(message, **details)
+    return reply
+
+
 def request(client, runner, arguments, *, writes):
     unknown = {"write_outcome": "unknown"} if writes else {}
     env = _environment(runner)
@@ -69,21 +116,33 @@ def request(client, runner, arguments, *, writes):
         with client.transaction:
             completed = subprocess.run([str(runner), *arguments], env=env, check=True, capture_output=True, timeout=25,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        reply = next(json.loads(line) for line in reversed(completed.stdout.splitlines()) if line.startswith(b'{'))
-    except (OSError, subprocess.SubprocessError, ValueError, StopIteration) as error:
+    except (OSError, subprocess.SubprocessError) as error:
         raise CreosonError("The local Creo Toolkit helper did not return a usable result.", **unknown) from error
-    if not isinstance(reply, dict) or type(reply.get("ok")) is not bool:
-        raise CreosonError("The local Creo Toolkit helper returned an invalid result.", **unknown)
-    if not reply["ok"]:
-        stage = reply.get("stage")
-        stage = stage if isinstance(stage, str) else None
-        details = {"stage": stage, "toolkit_code": reply.get("toolkit_code")}
-        if reply.get("created") is True:
-            details["write_accepted"] = True
-        elif writes and stage == "partition_body":
-            details["write_outcome"] = "unknown"
-        raise CreosonError(ERRORS.get(stage, "Creo Toolkit could not complete the operation."), **details)
-    return reply
+    return _parse_helper_reply(completed.stdout, writes=writes, unknown_stages=("partition_body",))
+
+
+def request_json(client, runner, payload: dict, *, writes: bool, timeout: int = 60) -> dict:
+    unknown = {"write_outcome": "unknown"} if writes else {}
+    env = _environment(runner)
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError) as error:
+        raise CreosonError("The modeling request contains non-serializable or non-finite values.") from error
+    try:
+        if client is not None:
+            with client.transaction:
+                completed = subprocess.run(
+                    [str(runner), "json"], input=encoded, env=env, check=True, capture_output=True,
+                    timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+        else:
+            completed = subprocess.run(
+                [str(runner), "json"], input=encoded, env=env, check=True, capture_output=True,
+                timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise CreosonError("The local Creo Toolkit helper did not return a usable result.", **unknown) from error
+    return _parse_helper_reply(completed.stdout, writes=writes)
 
 
 def _invoke(client, args, *, runner: Path, create: bool) -> dict:
