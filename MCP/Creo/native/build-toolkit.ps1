@@ -20,7 +20,7 @@ $toolkitLibs = @('ptasyncmd.lib', 'protkmd_NU.lib', 'ucore.lib', 'udata.lib') | 
 }
 $windowsLibs = @('ws2_32.lib', 'mpr.lib', 'netapi32.lib', 'psapi.lib', 'advapi32.lib',
     'user32.lib', 'shell32.lib', 'gdi32.lib', 'ole32.lib', 'oleaut32.lib', 'winspool.lib')
-$objects = foreach ($unit in @('skeleton', 'geometry')) {
+$objects = foreach ($unit in @('skeleton', 'geometry', 'json_mini', 'modeling')) {
     $object = Join-Path $output "$unit.obj"
     & $compiler.Source /nologo /TC /c /std:c11 /O2 /MD "/I$includes" "/Fo$object" (Join-Path $PSScriptRoot "$unit.c") | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Creo Toolkit compilation failed for $unit with exit code $LASTEXITCODE." }

@@ -1,1 +1,15 @@
 /build/
+*.exe
+*.dll
+*.obj
+*.lib
+*.exp
+*.pdb
+*.prt
+*.prt.*
+*.asm
+*.asm.*
+*.drw
+*.drw.*
+trail.txt.*
+std.out

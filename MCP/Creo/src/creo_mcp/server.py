@@ -16,7 +16,7 @@ from mcp.server.stdio import stdio_server
 from . import __version__, native as native_tools, windchill, windchill_workflows
 from . import (
     assembly_workflows, design_variants, document_workflows, drawing_workflows, exchange_workflows, geometry_toolkit,
-    model_workflows, native_extensions, session_modeling,
+    model_workflows, modeling_toolkit, native_extensions, session_modeling,
     skeleton_tools,
     variant_workflows, workspace_workflows,
 )
@@ -70,6 +70,7 @@ def create_server(
         **model_workflows.TOOLS, **variant_workflows.TOOLS, **workspace_workflows.TOOLS,
         **skeleton_tools.tools(skeleton_runner),
         **geometry_toolkit.tools(skeleton_runner),
+        **modeling_toolkit.tools(skeleton_runner),
     }
     builtins = {
         **local_tools, **{name: entry.tool for name, entry in session_tools.items()},
@@ -137,6 +138,7 @@ def create_server(
                 "native_build_available": "creo_build_submit" in routes,
                 "active_geometry_available": "creo_inspect_active_geometry" in routes,
                 "native_skeleton_available": "creo_assembly_create_skeleton" in session_tools,
+                "native_modeling_available": "creo_extrude_feature" in session_tools,
                 "plm_configured": windchill.configured(),
                 "configured_creo_major_version": creoson.creo_version,
             }
