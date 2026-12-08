@@ -50,7 +50,7 @@ function action(handler) {
 }
 
 export function createServer({ call = callBridge, instances = listInstances, makePath = outputPath } = {}) {
-  const server = new McpServer({ name: 'cad-agent-hub-autocad', version: '0.1.1' });
+  const server = new McpServer({ name: 'cad-agent-hub-autocad', version: '0.1.2' });
   const readOnly = { readOnlyHint: true, idempotentHint: true, openWorldHint: false };
   const addOnly = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
