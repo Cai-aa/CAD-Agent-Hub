@@ -15,6 +15,7 @@ if (-not $candidates) {
 }
 
 $env:PYTHONPATH = $source
+$env:PYTHONUNBUFFERED = '1'
 if (-not $env:CATIA_MCP_WORKSPACE) {
     $env:CATIA_MCP_WORKSPACE = Join-Path $project 'workspace'
 }
