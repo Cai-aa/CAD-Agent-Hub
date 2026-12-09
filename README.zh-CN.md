@@ -8,6 +8,7 @@ English documentation: [README.md](README.md)
 
 | 路径 | 用途 |
 | --- | --- |
+| [`MCP/AutoCAD`](MCP/AutoCAD) | AutoCAD 2024 MCP Server 与原生 DWG 绘图桥 |
 | [`MCP/CATIA`](MCP/CATIA) | CATIA V5 建模与原生 Analysis MCP Server |
 | [`MCP/Solidworks`](MCP/Solidworks) | 有状态的 SolidWorks 建模 MCP Server |
 | [`MCP/UG`](MCP/UG) | Siemens NX/UG MCP Server 与 NX 内桥接程序 |

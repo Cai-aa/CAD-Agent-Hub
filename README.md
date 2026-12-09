@@ -8,6 +8,7 @@ Chinese documentation: [README.zh-CN.md](README.zh-CN.md)
 
 | Path | Purpose |
 | --- | --- |
+| [`MCP/AutoCAD`](MCP/AutoCAD) | AutoCAD 2024 MCP server and native DWG drawing bridge |
 | [`MCP/CATIA`](MCP/CATIA) | CATIA V5 modeling and native Analysis MCP server |
 | [`MCP/Solidworks`](MCP/Solidworks) | Stateful SolidWorks modeling MCP server |
 | [`MCP/UG`](MCP/UG) | Siemens NX/UG MCP server and in-process bridge |
