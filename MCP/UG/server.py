@@ -436,8 +436,9 @@ async def create_involute_gear(
     bore_diameter: float = 10.0,
     flank_segments: int = 10,
     arc_segments: int = 4,
+    backlash: float = 0.0,
 ) -> dict[str, Any]:
-    """Create a standard full-depth external involute spur gear in the work part."""
+    """Create a full-depth external involute spur gear with optional pitch-circle backlash."""
     return await _bridge(
         "create_involute_gear",
         {
@@ -448,6 +449,7 @@ async def create_involute_gear(
             "bore_diameter": bore_diameter,
             "flank_segments": flank_segments,
             "arc_segments": arc_segments,
+            "backlash": backlash,
         },
         timeout=180.0,
     )
@@ -555,6 +557,97 @@ async def move_component(
             "rotation": rotation
             or [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
         },
+        timeout=180.0,
+    )
+
+
+@mcp.tool()
+async def create_exploded_view(
+    name: str = "MCP_EXPLODED_VIEW",
+    moves: list[dict[str, Any]] | None = None,
+    component_ids: list[str] | None = None,
+    auto_distance: float | None = None,
+    use_additional_directions: bool = True,
+    replace_existing: bool = False,
+    show: bool = True,
+    save: bool = True,
+) -> dict[str, Any]:
+    """Create a native NX assembly exploded view and read back displaced components.
+
+    For deterministic placement, pass movement groups such as
+    `{name, component_ids, direction:[x,y,z], distance}` in `moves`. If `moves`
+    is omitted, NX auto-explodes all components or only `component_ids`.
+    `auto_distance` requests the legacy fixed-distance NX auto-explode API;
+    omitting it uses the current NX 2412 interference-aware API.
+    """
+    return await _bridge(
+        "create_exploded_view",
+        {
+            "name": name,
+            "moves": moves,
+            "component_ids": component_ids,
+            "auto_distance": auto_distance,
+            "use_additional_directions": use_additional_directions,
+            "replace_existing": replace_existing,
+            "show": show,
+            "save": save,
+        },
+        timeout=300.0,
+    )
+
+
+@mcp.tool()
+async def create_exploded_animation(
+    steps: list[dict[str, Any]],
+    animation_name: str = "MCP_EXPLODED_ANIMATION",
+    solution_name: str | None = None,
+    show_flow_lines: bool = True,
+    replace_existing: bool = False,
+    save: bool = True,
+) -> dict[str, Any]:
+    """Create a native NX Animation Designer staged exploded animation.
+
+    Each step contains `component_ids`, `start_time`, `duration`, and a non-zero
+    `direction:[x,y,z]`. Translation uses `distance`; rotation about that axis
+    uses signed `spin`/`revolutions` plus an optional residual `angle`. At least
+    one motion value must be non-zero.
+    Optional `solution_name` selects or creates a separate native Animation
+    Designer solution. Components may appear in more than one step. The response
+    reads back every AnimatedExplode object and reports the exact timeline end.
+    """
+    return await _bridge(
+        "create_exploded_animation",
+        {
+            "animation_name": animation_name,
+            "solution_name": solution_name,
+            "steps": steps,
+            "show_flow_lines": show_flow_lines,
+            "replace_existing": replace_existing,
+            "save": save,
+        },
+        timeout=600.0,
+    )
+
+
+@mcp.tool()
+async def control_exploded_animation(action: str = "play") -> dict[str, Any]:
+    """Invoke native Animation Designer playback controls.
+
+    Actions: `activate`, `deactivate`, `play`, `stop`, `pause`, `restart`,
+    `goto_end`, and `timeline`. Activation is a separate call because NX must
+    return to its UI event loop before playback buttons become available.
+    """
+    return await _bridge(
+        "control_exploded_animation", {"action": action}, timeout=120.0
+    )
+
+
+@mcp.tool()
+async def inspect_exploded_content(max_animations: int = 200) -> dict[str, Any]:
+    """Read native assembly explosions and Animation Designer explode objects."""
+    return await _bridge(
+        "inspect_exploded_content",
+        {"max_animations": max_animations},
         timeout=180.0,
     )
 

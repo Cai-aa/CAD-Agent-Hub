@@ -288,6 +288,133 @@ class NXBridgeOperationTests(unittest.TestCase):
             )
         )
 
+    def test_exploded_view_moves_are_normalized_and_deterministic(self):
+        moves = self.remote_ops._normalize_explosion_moves(
+            [
+                {
+                    "name": "cover lift",
+                    "component_ids": ["UPPER_COVER", "VENT_PLUG"],
+                    "direction": [0, 2, 0],
+                    "distance": 125,
+                }
+            ]
+        )
+        self.assertEqual("cover_lift", moves[0]["name"])
+        self.assertEqual([0.0, 1.0, 0.0], moves[0]["direction"])
+        self.assertEqual([0.0, 125.0, 0.0], moves[0]["translation"])
+        self.assertEqual(
+            ["UPPER_COVER", "VENT_PLUG"], moves[0]["component_ids"]
+        )
+
+    def test_exploded_animation_steps_report_exact_timeline(self):
+        prefix, steps = self.remote_ops._normalize_explosion_animation_steps(
+            [
+                {
+                    "name": "cover",
+                    "component_ids": ["UPPER_COVER"],
+                    "start_time": 0.25,
+                    "duration": 1.75,
+                    "distance": 100,
+                    "direction": [0, 1, 0],
+                },
+                {
+                    "name": "shaft",
+                    "component_ids": ["INPUT_SHAFT"],
+                    "start_time": 2.0,
+                    "duration": 7.0,
+                    "distance": 80,
+                    "direction": [1, 1, 0],
+                },
+            ],
+            "Gearbox Explode",
+        )
+        self.assertEqual("Gearbox_Explode", prefix)
+        self.assertEqual("Gearbox_Explode_cover", steps[0]["object_name"])
+        self.assertAlmostEqual(9.0, max(item["end_time"] for item in steps))
+        self.assertAlmostEqual(
+            math.sqrt(0.5), steps[1]["direction"][0], places=12
+        )
+        self.assertEqual(0.0, steps[0]["spin"])
+        self.assertEqual(0.0, steps[0]["angle"])
+
+    def test_exploded_animation_accepts_spin_only_rotation(self):
+        prefix, steps = self.remote_ops._normalize_explosion_animation_steps(
+            [
+                {
+                    "name": "input_gear",
+                    "component_ids": ["RB_GEAR_1_INPUT"],
+                    "start_time": 0.0,
+                    "duration": 10.0,
+                    "revolutions": 4.0,
+                    "direction": [0, 0, 1],
+                }
+            ],
+            "Gear Rotation",
+        )
+        self.assertEqual("Gear_Rotation", prefix)
+        self.assertEqual(0.0, steps[0]["distance"])
+        self.assertEqual(4.0, steps[0]["spin"])
+        self.assertEqual(10.0, steps[0]["end_time"])
+
+    def test_explosion_inputs_reject_ambiguous_or_invalid_motion(self):
+        with self.assertRaisesRegex(ValueError, "non-zero vector"):
+            self.remote_ops._normalize_explosion_moves(
+                [
+                    {
+                        "component_ids": ["COVER"],
+                        "direction": [0, 0, 0],
+                        "distance": 10,
+                    }
+                ]
+            )
+        with self.assertRaisesRegex(ValueError, "duplicates"):
+            self.remote_ops._normalize_explosion_animation_steps(
+                [
+                    {
+                        "component_ids": ["GEAR", "GEAR"],
+                        "start_time": 0,
+                        "duration": 1,
+                        "distance": 10,
+                        "direction": [0, 0, 1],
+                    }
+                ],
+                "bad",
+            )
+        with self.assertRaisesRegex(ValueError, "must not exceed 3600"):
+            self.remote_ops._normalize_explosion_animation_steps(
+                [
+                    {
+                        "component_ids": ["GEAR"],
+                        "start_time": 3599,
+                        "duration": 2,
+                        "distance": 10,
+                        "direction": [0, 0, 1],
+                    }
+                ],
+                "too_long",
+            )
+        with self.assertRaisesRegex(ValueError, "distance, spin, or angle"):
+            self.remote_ops._normalize_explosion_animation_steps(
+                [
+                    {
+                        "component_ids": ["GEAR"],
+                        "start_time": 0,
+                        "duration": 1,
+                        "direction": [0, 0, 1],
+                    }
+                ],
+                "stationary",
+            )
+
+    def test_explosion_operations_are_registered(self):
+        for name in (
+            "create_exploded_view",
+            "create_exploded_animation",
+            "control_exploded_animation",
+            "inspect_exploded_content",
+        ):
+            self.assertIn(name, self.remote_ops._OPS)
+
     def test_cam_object_names_reject_paths_and_control_characters(self):
         self.assertEqual("T01_END_MILL", self.remote_ops._cam_safe_name("name", " T01_END_MILL "))
         for unsafe in ("../post", r"C:\\private\\post", "bad\nname"):

@@ -10,7 +10,7 @@
 - 通用特征：`extrude_sketch`、`revolve_sketch`、`sweep_sketch`、`loft_sketches`（实体或片体）。
 - 细节特征：`create_cylindrical_hole`、`boolean_bodies`、`linear_pattern_feature`、`mirror_feature`、`fillet_edges`、`chamfer_edges`、`shell_body`。
 - 数据交换：`export_exchange`、`import_exchange`，支持受限工作区内 STEP AP203/AP214/AP242 和 Parasolid `.x_t`/`.x_b`。
-- 装配：`add_component`、`move_component`、`add_assembly_constraint`、`inspect_assembly`、`inspect_assembly_constraints`；固定、接触、配合、同心、距离、平行、垂直、角度和锁定对齐约束均可持久化并回读求解状态。
+- 装配：`add_component`、`move_component`、`add_assembly_constraint`、`inspect_assembly`、`inspect_assembly_constraints`；固定、接触、配合、同心、距离、平行、垂直、角度和锁定对齐约束均可持久化并回读求解状态。0.21 新增原生爆炸图与动画工具：`create_exploded_view`、`create_exploded_animation`、`control_exploded_animation`、`inspect_exploded_content`；0.22 增加纯旋转步骤和命名动画解算方案。
 - 曲面：`extract_face_surface`、`offset_surface`、`trim_sheet_body`、`sew_sheet_bodies`，支持索引拓扑输入与结果体回读。
 - 钣金：`create_sheet_metal_tab`、`create_sheet_metal_flange`、`create_sheet_metal_bend`、`create_flat_pattern`、`export_flat_pattern_dxf`；独立折弯工具使用稳定目标面选择器和折弯线草图。
 - 工程图：`create_drawing_sheet`、`create_projected_view`、`create_drafting_note`、`create_drawing_linear_dimension`、`inspect_drawing_annotations`。线性尺寸与稳定选中的模型边保持关联，并回读实际测量值。
@@ -18,9 +18,84 @@
 - 机床构建与仿真：0.19 通过 NX 官方 Classic BC 模板构建运动学，绑定 OEM 分组几何，并把 25 个模板 Junction 全部重定向到 OEM 绝对坐标。NX 2412 实机回读已证明 X/Y/Z/S/B/C、31 个组件、25 个 Junction、`TNC_640` 通道和 `Z-Y-X-B-C` 五轴链。`export_machine_kit_from_reference` 使用 NX 官方导出的参考机床包作为合法容器，替换为已保存的 OEM 机床模型并脱敏，从而绕过 NX 2412 `MachineKitBuilder` 后处理阶段的内部错误 580055。若 NX 拒绝重复导出参考包，覆盖模式只允许复用已经完整性校验且脱敏的官方容器。`import_machine_kit_readback` 只在临时影子机床库中导入，验证全局机床数据库未变，再以非显示方式打开导入零件回读运动学；传入 `source_profile` 后还可按 OEM 碰撞矩阵执行不移动轴、不启动仿真的初始位姿静态间隙分析。
 - 0.20 打通 CAM 与机床仿真上下文。`bind_isolated_machine_kit_to_cam` 把生成的 MTK 导入工作区持久化影子库，重复执行 NX 回读和静态碰撞验证，再挂载到当前 CAM Setup，全程不改全局机床数据库。`inspect_machine_simulation_readiness` 现在会检查 X/Y/Z/B/C 限位、有效刀轨、参数化刀具/刀杆/刀柄、零件、毛坯和可选夹具。受保护仿真由 NX AppDomain 内的 .NET 运行时持有控制面板，因此 `start_machine_simulation_with_collision_stop`、`inspect_active_machine_simulation` 与 `stop_active_machine_simulation` 三个独立 MCP 调用可以共享同一个真实 NX 面板。机床碰撞、轴限位、刀柄、刀具/零件、刀具/IPW、快速穿过 IPW 停止和精细材料去除均被强制开启。
 - 0.20.1 在重定向 Junction 前把 OEM 机床参考位置解析为 Classic BC 模板的机床零点坐标。MTK 导出可在保留已分类库标识的同时指定唯一 `graphics_file_name`，避免 NX 已加载零件同名缓存重新打开旧机床几何。相同 libref 的 `reload_existing` 会先完成隔离导入与静态碰撞验证，再卸载当前机床；`restore_machine_build_recovery_part` 可在机床构建后安全返回原 CAM 零件。
+- 0.21 可创建并保存 NX 原生装配爆炸图（`NXOpen.Assemblies.Explosion`）和动画设计器运动（`NXOpen.AnimationDesigner.AnimatedExplode`）。组件、方向、距离、分段时间均为确定性输入，并回读原生对象；播放通过 NX 应用与时间轴命令完成，不依赖屏幕坐标。
+- 0.22 允许动画步骤同时使用平移距离、完整圈数 `spin`/`revolutions` 和余角 `angle`（度）。通过 `solution_name` 可创建或复用独立的 NX 原生解算方案，使齿轮转动时间轴与维修爆炸动画互不混用。
 - 受控 NC 输出：`postprocess_cam_program_locked` 默认禁用，只有设置 `NX_MCP_ENABLE_POSTPROCESS=1` 并提交精确的安全确认字符串后才会执行；输出仍标记为未生产认证，必须另做机床仿真、空运行和操作者批准。
 - 专用与兜底：`create_involute_gear`；在显式启用时使用 `run_python` 补齐尚无专用工具的 NXOpen 操作。
 - 响应大小限制、请求 ID 校验、仅本机 Remoting 端点，以及离线/真实 stdio 工具发现测试。
+
+## 原生爆炸图与爆炸动画（0.22）
+
+先调用 `inspect_assembly`，把组件实例返回的精确 `name`、`display_name` 或 `journal_id` 用作组件 ID。确定性静态爆炸图按移动组输入：
+
+```json
+{
+  "name": "SERVICE_EXPLODED_VIEW",
+  "moves": [
+    {
+      "name": "cover_lift",
+      "component_ids": ["UPPER_COVER"],
+      "direction": [0, 1, 0],
+      "distance": 190
+    },
+    {
+      "name": "end_covers",
+      "component_ids": ["INPUT_END_COVER", "OUTPUT_END_COVER"],
+      "direction": [0, 0, 1],
+      "distance": 85
+    }
+  ],
+  "replace_existing": true,
+  "show": true,
+  "save": true
+}
+```
+
+把该对象传给 `create_exploded_view`。省略 `moves` 时由 NX 自动爆炸全部组件；也可只传 `component_ids`，让 NX 自动爆炸指定实例。
+
+建立约 9 秒的分阶段动画时，调用 `create_exploded_animation` 并给出精确时间轴；同一个组件允许出现在多个步骤中：
+
+```json
+{
+  "animation_name": "GEARBOX_9S",
+  "steps": [
+    {"name": "cover", "component_ids": ["UPPER_COVER"], "start_time": 0.3, "duration": 1.4, "direction": [0, 1, 0], "distance": 190},
+    {"name": "covers", "component_ids": ["INPUT_END_COVER", "OUTPUT_END_COVER"], "start_time": 1.6, "duration": 1.4, "direction": [0, 0, 1], "distance": 85},
+    {"name": "shafts", "component_ids": ["INPUT_SHAFT", "INTERMEDIATE_SHAFT", "OUTPUT_SHAFT"], "start_time": 3.0, "duration": 3.0, "direction": [1, 0, 0], "distance": 125},
+    {"name": "gears", "component_ids": ["INPUT_GEAR", "OUTPUT_GEAR"], "start_time": 6.0, "duration": 3.0, "direction": [0, 1, 0], "distance": 70}
+  ],
+  "show_flow_lines": true,
+  "replace_existing": true,
+  "save": true
+}
+```
+
+由于 NX 必须先处理应用切换、再启用时间轴按钮，播放要分成三次独立 MCP 调用：
+
+1. `control_exploded_animation(action="activate")`
+2. `control_exploded_animation(action="restart")`
+3. `control_exploded_animation(action="play")`
+
+其他动作包括 `pause`、`stop`、`goto_end`、`timeline` 和 `deactivate`。`inspect_exploded_content` 会回读静态爆炸图、组件位移向量、动画对象、运动组件集合和步骤数。保存 `.prt` 后重新打开，仍可直接在 NX“动画设计器”中原生播放。
+
+纯旋转也使用同一个工具：`direction` 是带符号的转轴方向，`revolutions`（别名 `spin`）表示完整圈数，`angle`（别名 `angle_degrees`）表示剩余角度。下面的两级 4:1 × 4:1 示例持续 10 秒，并保持每对外啮合齿轮转向相反：
+
+```json
+{
+  "animation_name": "GEAR_ROTATION_10S",
+  "solution_name": "GEAR_ROTATION_SOLUTION",
+  "steps": [
+    {"name": "input", "component_ids": ["GEAR_1_INPUT"], "start_time": 0, "duration": 10, "revolutions": 4, "direction": [0, 0, 1]},
+    {"name": "stage1", "component_ids": ["GEAR_2_STAGE1"], "start_time": 0, "duration": 10, "revolutions": 1, "direction": [0, 0, -1]},
+    {"name": "stage2", "component_ids": ["GEAR_3_STAGE2"], "start_time": 0, "duration": 10, "revolutions": 1, "direction": [0, 0, -1]},
+    {"name": "output", "component_ids": ["GEAR_4_OUTPUT"], "start_time": 0, "duration": 10, "angle": 90, "direction": [0, 0, 1]}
+  ],
+  "replace_existing": true,
+  "save": true
+}
+```
+
+每个步骤的 `distance`、`revolutions`/`spin`、`angle` 至少有一项非零。组件 ID 必须取自 `inspect_assembly`；工具会回读原生步骤中的组件集合、时长、平移、圈数、余角和转轴，全部匹配后才返回成功。
 
 ## 安装与 Codex 注册
 
