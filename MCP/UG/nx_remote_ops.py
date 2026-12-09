@@ -21,7 +21,7 @@ import NXOpen
 import NXOpen.Features
 import NXOpen.GeometricUtilities
 
-__version__ = "0.20.1"
+__version__ = "0.22.0"
 
 MAX_OUTPUT_CHARS = int(os.environ.get("NX_MCP_MAX_OUTPUT_CHARS", "16000"))
 WORKSPACE = os.path.abspath(
@@ -1008,6 +1008,851 @@ def _find_component(work, component_id):
         ):
             return component
     raise ValueError("component was not found: %s" % wanted)
+
+
+def _unit_vector3(name, value):
+    vector = _vector3(name, value)
+    magnitude = math.sqrt(sum(item * item for item in vector))
+    if magnitude <= 1.0e-12:
+        raise ValueError("%s must be a non-zero vector" % name)
+    return [item / magnitude for item in vector]
+
+
+def _component_id_list(name, value):
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("%s must be a non-empty list" % name)
+    if len(value) > 500:
+        raise ValueError("%s must contain at most 500 items" % name)
+    result = []
+    for item in value:
+        text = str(item or "").strip()
+        if not text:
+            raise ValueError("%s must not contain blank component ids" % name)
+        result.append(text)
+    if len(set(result)) != len(result):
+        raise ValueError("%s must not contain duplicates" % name)
+    return result
+
+
+def _resolved_components(work, component_ids, label="component_ids"):
+    ids = _component_id_list(label, component_ids)
+    components = [_find_component(work, item) for item in ids]
+    tags = [int(item.Tag) for item in components]
+    if len(set(tags)) != len(tags):
+        raise ValueError("%s resolved to duplicate component occurrences" % label)
+    return components
+
+
+def _normalize_explosion_moves(value):
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("moves must be a non-empty list when supplied")
+    if len(value) > 200:
+        raise ValueError("moves must contain at most 200 movement groups")
+    records = []
+    for index, raw in enumerate(value):
+        if not isinstance(raw, dict):
+            raise ValueError("moves[%s] must be an object" % index)
+        component_ids = raw.get("component_ids", raw.get("components"))
+        component_ids = _component_id_list(
+            "moves[%s].component_ids" % index, component_ids
+        )
+        direction = _unit_vector3(
+            "moves[%s].direction" % index,
+            raw.get("direction"),
+        )
+        distance = _finite_positive(
+            "moves[%s].distance" % index,
+            raw.get("distance"),
+        )
+        records.append(
+            {
+                "name": _safe_object_name(
+                    raw.get("name"), "MOVE_%02d" % (index + 1)
+                ),
+                "component_ids": component_ids,
+                "direction": direction,
+                "distance": distance,
+                "translation": [item * distance for item in direction],
+            }
+        )
+    return records
+
+
+def _normalize_explosion_animation_steps(value, animation_name):
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError("steps must be a non-empty list")
+    if len(value) > 200:
+        raise ValueError("steps must contain at most 200 animation steps")
+    prefix = _safe_object_name(animation_name, "MCP_EXPLODED_ANIMATION")
+    records = []
+    object_names = []
+    for index, raw in enumerate(value):
+        if not isinstance(raw, dict):
+            raise ValueError("steps[%s] must be an object" % index)
+        component_ids = raw.get("component_ids", raw.get("components"))
+        component_ids = _component_id_list(
+            "steps[%s].component_ids" % index, component_ids
+        )
+        start_time = _finite_float(
+            "steps[%s].start_time" % index,
+            raw.get("start_time", raw.get("start", 0.0)),
+        )
+        if start_time < 0:
+            raise ValueError("steps[%s].start_time must not be negative" % index)
+        duration = _finite_positive(
+            "steps[%s].duration" % index,
+            raw.get("duration"),
+        )
+        distance = _finite_float(
+            "steps[%s].distance" % index,
+            raw.get("distance", 0.0),
+        )
+        if distance < 0.0:
+            raise ValueError("steps[%s].distance must not be negative" % index)
+        spin = _finite_float(
+            "steps[%s].spin" % index,
+            raw.get("spin", raw.get("revolutions", 0.0)),
+        )
+        angle = _finite_float(
+            "steps[%s].angle" % index,
+            raw.get("angle", raw.get("angle_degrees", 0.0)),
+        )
+        if (
+            abs(distance) <= 1.0e-12
+            and abs(spin) <= 1.0e-12
+            and abs(angle) <= 1.0e-12
+        ):
+            raise ValueError(
+                "steps[%s] must define distance, spin, or angle motion" % index
+            )
+        direction = _unit_vector3(
+            "steps[%s].direction" % index,
+            raw.get("direction"),
+        )
+        suffix = _safe_object_name(raw.get("name"), "STEP_%02d" % (index + 1))
+        object_name = _safe_object_name(
+            raw.get("object_name"), "%s_%s" % (prefix, suffix)
+        )
+        step_name = str(raw.get("step_name") or suffix).strip()
+        if not step_name:
+            raise ValueError("steps[%s].step_name must not be blank" % index)
+        end_time = start_time + duration
+        if end_time > 3600.0:
+            raise ValueError("animation timeline must not exceed 3600 seconds")
+        object_names.append(object_name)
+        records.append(
+            {
+                "name": suffix,
+                "object_name": object_name,
+                "step_name": step_name[:120],
+                "component_ids": component_ids,
+                "start_time": start_time,
+                "duration": duration,
+                "end_time": end_time,
+                "distance": distance,
+                "spin": spin,
+                "angle": angle,
+                "direction": direction,
+            }
+        )
+    if len(set(object_names)) != len(object_names):
+        raise ValueError("animation step object names must be unique")
+    return prefix, records
+
+
+def _explosion_name(explosion):
+    return str(
+        getattr(explosion, "Name", None)
+        or getattr(explosion, "JournalIdentifier", None)
+        or ""
+    )
+
+
+def _static_explosions(work):
+    collection = work.ComponentAssembly.Explosions
+    try:
+        return list(collection.ToArray())
+    except Exception:
+        return list(collection)
+
+
+def _find_static_explosion(work, name):
+    wanted = str(name or "").strip()
+    for explosion in _static_explosions(work):
+        if _explosion_name(explosion) == wanted:
+            return explosion
+    return None
+
+
+def _exploded_components(explosion):
+    root = explosion.RootComponent
+    if root is None or getattr(root, "Tag", 0) == 0:
+        return []
+    found = []
+    pending = list(root.GetChildren())
+    while pending:
+        component = pending.pop(0)
+        found.append(component)
+        pending.extend(list(component.GetChildren()))
+    return found
+
+
+def _exploded_component_map(explosion):
+    mapping = {}
+    for exploded in _exploded_components(explosion):
+        original = exploded.GetComponent()
+        if original is not None and getattr(original, "Tag", 0):
+            mapping[int(original.Tag)] = exploded
+    return mapping
+
+
+def _assembly_position_map(work):
+    result = {}
+    for component in _assembly_components(work):
+        try:
+            position, _orientation = component.GetPosition()
+            result[int(component.Tag)] = _point_to_list(position)
+        except Exception:
+            continue
+    return result
+
+
+def _exploded_component_record(exploded, original_positions=None):
+    original = exploded.GetComponent()
+    exploded_position, _exploded_orientation = exploded.GetPosition()
+    position = _point_to_list(exploded_position)
+    original_position = (original_positions or {}).get(int(original.Tag))
+    delta = (
+        [position[axis] - original_position[axis] for axis in range(3)]
+        if original_position is not None
+        else None
+    )
+    return {
+        "name": getattr(original, "Name", None),
+        "journal_id": getattr(original, "JournalIdentifier", None),
+        "component_tag": int(original.Tag),
+        "exploded_component_tag": int(exploded.Tag),
+        "position": position,
+        "assembly_position": original_position,
+        "translation_from_assembly": delta,
+        "translation_distance": (
+            math.sqrt(sum(item * item for item in delta)) if delta is not None else None
+        ),
+    }
+
+
+def _move_exploded_group(explosion, exploded_components, translation):
+    if not exploded_components:
+        raise ValueError("an exploded movement group must not be empty")
+    positioner = explosion.GetPositioner()
+    positioner.ClearNetwork()
+    positioner.BeginMoveComponent()
+    network = None
+    drag_started = False
+    try:
+        network = positioner.EstablishNetwork()
+        network.MoveObjectsState = True
+        network.NonMovingGroupGrounded = True
+        network.SetMovingGroup(exploded_components)
+        for component in exploded_components:
+            network.AddMovableObject(component)
+        network.BeginDrag()
+        drag_started = True
+        network.DragByTranslation(NXOpen.Vector3d(*translation))
+        network.EndDrag()
+        drag_started = False
+        network.ApplyToModel()
+    finally:
+        if drag_started and network is not None:
+            try:
+                network.EndDrag()
+            except Exception:
+                pass
+        positioner.ClearNetwork()
+        positioner.EndMoveComponent()
+
+
+def _op_create_exploded_view(params):
+    work = _work_part()
+    session = NXOpen.Session.GetSession()
+    root = work.ComponentAssembly.RootComponent
+    if root is None or getattr(root, "Tag", 0) == 0:
+        raise RuntimeError("create_exploded_view requires an active NX assembly")
+    name = _safe_object_name(params.get("name"), "MCP_EXPLODED_VIEW")
+    moves = _normalize_explosion_moves(params.get("moves"))
+    raw_component_ids = params.get("component_ids")
+    if moves and raw_component_ids:
+        raise ValueError("use moves or component_ids, not both")
+    selected_components = (
+        _resolved_components(work, raw_component_ids)
+        if raw_component_ids
+        else []
+    )
+    auto_distance = params.get("auto_distance")
+    if auto_distance is not None:
+        auto_distance = _finite_positive("auto_distance", auto_distance)
+    use_additional_directions = bool(params.get("use_additional_directions", True))
+    replace_existing = bool(params.get("replace_existing", False))
+    show = bool(params.get("show", True))
+    save = bool(params.get("save", True))
+    assembly_positions = _assembly_position_map(work)
+    existing = _find_static_explosion(work, name)
+    if existing is not None and not replace_existing:
+        raise ValueError(
+            "an assembly explosion named %s already exists; use replace_existing=true"
+            % name
+        )
+
+    mark_name = "MCP create exploded view %s" % name
+    mark = session.SetUndoMark(session.MarkVisibility.Visible, mark_name)
+    phase = "initialize"
+    try:
+        if existing is not None:
+            phase = "replace_existing"
+            try:
+                existing.Hide(work.ModelingViews.WorkView)
+            except Exception:
+                pass
+            existing.Delete()
+            session.UpdateManager.DoUpdate(mark)
+        phase = "create_native_explosion"
+        explosion = work.ComponentAssembly.Explosions.Create(name)
+        phase = "map_exploded_components"
+        mapping = _exploded_component_map(explosion)
+        move_records = []
+        backend = None
+        if moves:
+            backend = "explicit_translation"
+            for index, move in enumerate(moves):
+                phase = "move_group_%s" % (index + 1)
+                components = _resolved_components(
+                    work,
+                    move["component_ids"],
+                    "moves[%s].component_ids" % index,
+                )
+                exploded_group = []
+                for component in components:
+                    exploded = mapping.get(int(component.Tag))
+                    if exploded is None:
+                        raise RuntimeError(
+                            "NX explosion did not contain component %s" % component.Name
+                        )
+                    exploded_group.append(exploded)
+                before = {
+                    int(item.Tag): _point_to_list(item.GetPosition()[0])
+                    for item in exploded_group
+                }
+                _move_exploded_group(explosion, exploded_group, move["translation"])
+                after = {
+                    int(item.Tag): _point_to_list(item.GetPosition()[0])
+                    for item in exploded_group
+                }
+                actual_deltas = []
+                for item in exploded_group:
+                    old = before[int(item.Tag)]
+                    new = after[int(item.Tag)]
+                    actual_deltas.append([new[axis] - old[axis] for axis in range(3)])
+                move_records.append(
+                    {
+                        **move,
+                        "resolved_components": [item.Name for item in components],
+                        "actual_deltas": actual_deltas,
+                        "translation_matches": all(
+                            all(
+                                abs(actual[axis] - move["translation"][axis]) <= 1.0e-5
+                                for axis in range(3)
+                            )
+                            for actual in actual_deltas
+                        ),
+                    }
+                )
+        else:
+            phase = "auto_explode"
+            selected_exploded = []
+            for component in selected_components:
+                exploded = mapping.get(int(component.Tag))
+                if exploded is None:
+                    raise RuntimeError(
+                        "NX explosion did not contain component %s" % component.Name
+                    )
+                selected_exploded.append(exploded)
+            if selected_exploded:
+                if auto_distance is None:
+                    backend = "auto_selected_nx2412"
+                    explosion.AutoExplodeSelectedComponents(
+                        use_additional_directions, selected_exploded
+                    )
+                else:
+                    backend = "auto_selected_distance_legacy_api"
+                    explosion.AutoExplodeComponents(selected_exploded, auto_distance)
+            else:
+                if auto_distance is None:
+                    backend = "auto_all_nx2412"
+                    explosion.AutoExplodeAllComponents(use_additional_directions)
+                else:
+                    backend = "auto_all_distance_legacy_api"
+                    explosion.AutoExplodeAssembly(auto_distance)
+        phase = "update"
+        session.UpdateManager.DoUpdate(mark)
+        if show:
+            phase = "show"
+            explosion.Show(work.ModelingViews.WorkView)
+            try:
+                work.ModelingViews.WorkView.Fit()
+            except Exception:
+                pass
+        phase = "readback"
+        component_records = [
+            _exploded_component_record(item, assembly_positions)
+            for item in _exploded_components(explosion)
+        ]
+        moved_records = [
+            item
+            for item in component_records
+            if item["translation_distance"] is not None
+            and item["translation_distance"] > 1.0e-6
+        ]
+        phase = "save"
+        save_result = _op_save_work_part({}) if save else None
+        phase = "finalize_result"
+        return {
+            "ok": (
+                bool(moved_records)
+                and all(item.get("translation_matches", True) for item in move_records)
+                and (not save or bool(save_result and save_result.get("ok")))
+            ),
+            "part": work.Leaf,
+            "full_path": work.FullPath,
+            "name": _explosion_name(explosion),
+            "tag": int(explosion.Tag),
+            "backend": backend,
+            "component_count": len(component_records),
+            "moved_component_count": len(moved_records),
+            "moved_components": moved_records,
+            "moves": move_records,
+            "shown": show,
+            "saved": not bool(work.IsModified),
+            "save_result": save_result,
+            "native_type": "NXOpen.Assemblies.Explosion",
+        }
+    except Exception as exc:
+        try:
+            session.UndoToMark(mark, mark_name)
+        except Exception:
+            pass
+        code = getattr(exc, "ErrorCode", None)
+        raise RuntimeError(
+            "create_exploded_view failed during %s: %s%s"
+            % (
+                phase,
+                exc,
+                " (NX error code %s)" % code if code is not None else "",
+            )
+        )
+
+
+def _find_animated_explode_by_name(work, name, animated_type):
+    import NXOpen.UF as UF
+
+    uf = UF.UFSession.GetUFSession()
+    tag = 0
+    while True:
+        tag = uf.Obj.CycleByName(name, tag)
+        if not tag:
+            return None
+        obj = NXOpen.TaggedObjectManager.GetTaggedObject(tag)
+        if (
+            isinstance(obj, animated_type)
+            and getattr(obj, "OwningPart", None) is not None
+            and int(obj.OwningPart.Tag) == int(work.Tag)
+        ):
+            return obj
+
+
+def _animated_explodes_in_part(work, animated_type, max_items=None):
+    """Enumerate native AnimatedExplode objects without the broken collection iterator."""
+    import NXOpen.UF as UF
+
+    uf = UF.UFSession.GetUFSession()
+    object_type = int(getattr(UF.UFConstants, "UF_motion_type", 95))
+    tag = 0
+    seen = set()
+    found = []
+    while True:
+        tag = int(uf.Obj.CycleObjsInPart(work.Tag, object_type, tag))
+        if not tag:
+            return found, False
+        if tag in seen:
+            raise RuntimeError("NX object cycling repeated tag %s" % tag)
+        seen.add(tag)
+        try:
+            obj = NXOpen.TaggedObjectManager.GetTaggedObject(tag)
+        except Exception:
+            continue
+        if not isinstance(obj, animated_type):
+            continue
+        owning_part = getattr(obj, "OwningPart", None)
+        if owning_part is None or int(owning_part.Tag) != int(work.Tag):
+            continue
+        found.append(obj)
+        if max_items is not None and len(found) > int(max_items):
+            return found[: int(max_items)], True
+
+
+def _delete_animation_objects(session, objects, mark):
+    if not objects:
+        return
+    session.UpdateManager.AddObjectsToDeleteList(objects)
+    errors = int(session.UpdateManager.DoUpdate(mark))
+    if errors:
+        raise RuntimeError("NX reported %s errors while replacing animation objects" % errors)
+
+
+def _animated_explode_record(manager, work, animation, expected_components=None):
+    builder = manager.AnimatedExplodes.CreateAnimatedExplodeBuilder(work, animation)
+    try:
+        motion_objects = list(builder.MotionObject.GetArray())
+        motion_names = [getattr(item, "Name", None) for item in motion_objects]
+        record = {
+            "name": getattr(animation, "Name", None),
+            "journal_id": getattr(animation, "JournalIdentifier", None),
+            "tag": int(animation.Tag),
+            "step_count": int(builder.GetStepCount()),
+            "motion_object_count": int(builder.MotionObject.Size),
+            "motion_objects": motion_names,
+        }
+        if expected_components is not None:
+            record["expected_motion_objects"] = list(expected_components)
+            record["component_set_matches"] = set(motion_names) == set(
+                expected_components
+            )
+        return record
+    finally:
+        builder.Destroy()
+
+
+def _op_create_exploded_animation(params):
+    import NXOpen.AnimationDesigner as AD
+
+    work = _work_part()
+    session = NXOpen.Session.GetSession()
+    root = work.ComponentAssembly.RootComponent
+    if root is None or getattr(root, "Tag", 0) == 0:
+        raise RuntimeError("create_exploded_animation requires an active NX assembly")
+    prefix, steps = _normalize_explosion_animation_steps(
+        params.get("steps"), params.get("animation_name")
+    )
+    show_flow_lines = bool(params.get("show_flow_lines", True))
+    save = bool(params.get("save", True))
+    replace_existing = bool(params.get("replace_existing", False))
+    requested_solution_name = params.get("solution_name")
+    solution_name = (
+        _safe_object_name(requested_solution_name, "MCP_ANIMATION_SOLUTION")
+        if requested_solution_name is not None
+        else None
+    )
+
+    resolved_steps = []
+    for index, step in enumerate(steps):
+        components = _resolved_components(
+            work,
+            step["component_ids"],
+            "steps[%s].component_ids" % index,
+        )
+        resolved_steps.append((step, components))
+
+    manager = AD.AnimationDesignerManager.GetAnimationDesignerManager(session)
+
+    mark_name = "MCP create exploded animation %s" % prefix
+    mark = session.SetUndoMark(session.MarkVisibility.Visible, mark_name)
+    directions = []
+    created = []
+    try:
+        solution_created = False
+        if solution_name is not None:
+            try:
+                solution = manager.Solutions.FindObject(work, solution_name)
+            except Exception:
+                solution = manager.CreateSolution(work)
+                manager.SetName(work, solution, solution_name)
+                solution_created = True
+            manager.SetActiveSolution(work, solution)
+        else:
+            solution = manager.GetActiveSolution(work)
+            if solution is None:
+                solution = manager.CreateSolution(work)
+                solution_created = True
+
+        existing = []
+        for step in steps:
+            item = _find_animated_explode_by_name(
+                work, step["object_name"], AD.AnimatedExplode
+            )
+            if item is not None:
+                existing.append(item)
+        if existing and not replace_existing:
+            raise ValueError(
+                "animation objects already exist: %s; use replace_existing=true"
+                % ", ".join(getattr(item, "Name", "") for item in existing)
+            )
+        _delete_animation_objects(session, existing, mark)
+        for step, components in resolved_steps:
+            direction = work.Directions.CreateDirection(
+                NXOpen.Point3d(0.0, 0.0, 0.0),
+                NXOpen.Vector3d(*step["direction"]),
+                NXOpen.SmartObject.UpdateOption.WithinModeling,
+            )
+            directions.append(direction)
+            builder = manager.AnimatedExplodes.CreateAnimatedExplodeBuilder(
+                work, AD.AnimatedExplode.Null
+            )
+            try:
+                builder.Name = step["object_name"]
+                builder.CreationType = AD.AnimatedExplodeBuilder.CreationTypes.Combine
+                builder.ColorOption = AD.AnimatedExplodeBuilder.ColorOptions.NoColor
+                builder.ShowFlowLineInSimulation = show_flow_lines
+                builder.DrawFlowLinePerObject = True
+                builder.MotionObject.Add(components)
+                if int(builder.MotionObject.Size) != len(components):
+                    raise RuntimeError(
+                        "%s did not accept every component" % step["object_name"]
+                    )
+                builder.InsertStep(
+                    0,
+                    step["start_time"],
+                    step["duration"],
+                    step["distance"],
+                    step["spin"],
+                    step["angle"],
+                    direction,
+                )
+                builder.SetStepName(0, step["step_name"])
+                if int(builder.GetStepCount()) != 1:
+                    raise RuntimeError(
+                        "%s did not retain exactly one step" % step["object_name"]
+                    )
+                if not bool(builder.Validate()):
+                    raise RuntimeError(
+                        "%s builder validation failed" % step["object_name"]
+                    )
+                committed = builder.Commit()
+                if committed is None or not getattr(committed, "Tag", 0):
+                    raise RuntimeError(
+                        "%s did not commit an AnimatedExplode" % step["object_name"]
+                    )
+                created.append((step, committed))
+            finally:
+                builder.Destroy()
+        readback = [
+            {
+                **_animated_explode_record(
+                    manager,
+                    work,
+                    animation,
+                    [item.Name for item in components],
+                ),
+                "start_time": step["start_time"],
+                "duration": step["duration"],
+                "end_time": step["end_time"],
+                "distance": step["distance"],
+                "spin": step["spin"],
+                "angle": step["angle"],
+                "direction": step["direction"],
+                "step_name": step["step_name"],
+            }
+            for (step, animation), (_resolved_step, components) in zip(
+                created, resolved_steps
+            )
+        ]
+        save_result = _op_save_work_part({}) if save else None
+        ok = (
+            len(readback) == len(steps)
+            and all(item["step_count"] == 1 for item in readback)
+            and all(item["component_set_matches"] for item in readback)
+            and (not save or bool(save_result and save_result.get("ok")))
+        )
+        return {
+            "ok": ok,
+            "part": work.Leaf,
+            "full_path": work.FullPath,
+            "animation_name": prefix,
+            "native_type": "NXOpen.AnimationDesigner.AnimatedExplode",
+            "active_solution": getattr(solution, "Name", None),
+            "solution_created": solution_created,
+            "animation_object_count": len(readback),
+            "timeline_start_seconds": min(item["start_time"] for item in steps),
+            "timeline_end_seconds": max(item["end_time"] for item in steps),
+            "readback": readback,
+            "show_flow_lines": show_flow_lines,
+            "saved": not bool(work.IsModified),
+            "save_result": save_result,
+            "playback_hint": (
+                "Call control_exploded_animation(action='activate'), wait for NX UI "
+                "to update, then call action='play'."
+            ),
+        }
+    except Exception:
+        try:
+            session.UndoToMark(mark, mark_name)
+        except Exception:
+            pass
+        raise
+
+
+def _menu_button_state(ui, button_name):
+    button = ui.MenuBarManager.GetButtonFromName(button_name)
+    try:
+        return {
+            "name": button_name,
+            "id": int(button.ButtonId),
+            "type": int(str(button.ButtonType)),
+            "availability": int(str(button.ButtonAvailability)),
+            "sensitivity": int(str(button.ButtonSensitivity)),
+            "toggle": int(str(button.ToggleStatus)),
+        }
+    finally:
+        button.Dispose()
+
+
+def _invoke_menu_button(ui, button_name):
+    before = _menu_button_state(ui, button_name)
+    button = ui.MenuBarManager.GetButtonFromName(button_name)
+    try:
+        ui.DialogTester.InvokeMenuButtonAction(button)
+    except Exception as exc:
+        raise RuntimeError(
+            "NX could not invoke %s through the native menu action: %s"
+            % (button_name, exc)
+        )
+    finally:
+        button.Dispose()
+    return before, _menu_button_state(ui, button_name)
+
+
+def _op_control_exploded_animation(params):
+    action = str(params.get("action", "play")).strip().lower()
+    actions = {
+        "activate": "UG_APP_ANIMATION_DESIGNER",
+        "deactivate": "UG_APP_ANIMATION_DESIGNER",
+        "play": "UG_ANIMATION_DESIGNER_PLAY_BUTTON",
+        "stop": "UG_ANIMATION_DESIGNER_STOP_BUTTON",
+        "pause": "UG_ANIMATION_DESIGNER_PAUSE_BUTTON",
+        "restart": "UG_ANIMATION_DESIGNER_RESTART_BUTTON",
+        "goto_end": "UG_ANIMATION_DESIGNER_GO_END_BUTTON",
+        "timeline": "UG_ANIMATION_DESIGNER_TIMELINE_BUTTON",
+    }
+    if action not in actions:
+        raise ValueError(
+            "action must be activate, deactivate, play, stop, pause, restart, "
+            "goto_end, or timeline"
+        )
+    work = _work_part()
+    ui = NXOpen.UI.GetUI()
+    app_state = _menu_button_state(ui, "UG_APP_ANIMATION_DESIGNER")
+    if action == "activate" and app_state["toggle"] == 0:
+        return {
+            "ok": True,
+            "action": action,
+            "invoked": False,
+            "reason": "Animation Designer is already active",
+            "button": app_state,
+        }
+    if action == "deactivate" and app_state["toggle"] == 1:
+        return {
+            "ok": True,
+            "action": action,
+            "invoked": False,
+            "reason": "Animation Designer is already inactive",
+            "button": app_state,
+        }
+    if action not in ("activate", "deactivate") and app_state["toggle"] != 0:
+        raise RuntimeError(
+            "Animation Designer is inactive. Call action='activate', allow NX UI "
+            "to update, then retry the requested action."
+        )
+    button_name = actions[action]
+    state = _menu_button_state(ui, button_name)
+    if state["availability"] != 0:
+        raise RuntimeError("NX native button is unavailable: %s" % button_name)
+    if state["sensitivity"] != 0:
+        raise RuntimeError("NX native button is currently insensitive: %s" % button_name)
+    before, after = _invoke_menu_button(ui, button_name)
+    return {
+        "ok": True,
+        "part": work.Leaf,
+        "full_path": work.FullPath,
+        "action": action,
+        "native_command": button_name,
+        "invoked": True,
+        "before": before,
+        "after": after,
+        "activation_pending": action == "activate",
+    }
+
+
+def _op_inspect_exploded_content(params):
+    work = _work_part()
+    max_animations = int(params.get("max_animations", 200))
+    if not 1 <= max_animations <= 1000:
+        raise ValueError("max_animations must be between 1 and 1000")
+    assembly_positions = _assembly_position_map(work)
+    static_records = []
+    for explosion in _static_explosions(work):
+        components = [
+            _exploded_component_record(item, assembly_positions)
+            for item in _exploded_components(explosion)
+        ]
+        static_records.append(
+            {
+                "name": _explosion_name(explosion),
+                "tag": int(explosion.Tag),
+                "component_count": len(components),
+                "moved_component_count": sum(
+                    item["translation_distance"] is not None
+                    and item["translation_distance"] > 1.0e-6
+                    for item in components
+                ),
+                "components": components,
+            }
+        )
+    animation_records = []
+    active_solution = None
+    animation_error = None
+    try:
+        import NXOpen.AnimationDesigner as AD
+
+        manager = AD.AnimationDesignerManager.GetAnimationDesignerManager(
+            NXOpen.Session.GetSession()
+        )
+        active_solution = manager.GetActiveSolution(work)
+        animations, animations_truncated = _animated_explodes_in_part(
+            work, AD.AnimatedExplode, max_animations
+        )
+        for animation in animations:
+            animation_records.append(
+                _animated_explode_record(manager, work, animation)
+            )
+    except Exception as exc:
+        animation_error = {
+            "type": "%s.%s" % (type(exc).__module__, type(exc).__name__),
+            "message": str(exc),
+        }
+    return {
+        "ok": animation_error is None,
+        "part": work.Leaf,
+        "full_path": work.FullPath,
+        "static_explosion_count": len(static_records),
+        "static_explosions": static_records,
+        "active_animation_solution": getattr(active_solution, "Name", None),
+        "animated_explode_count": len(animation_records),
+        "animated_explodes": animation_records,
+        "animations_truncated": (
+            animations_truncated if animation_error is None else False
+        ),
+        "animation_error": animation_error,
+    }
 
 
 def _matrix3x3(values, label="rotation"):
@@ -3472,6 +4317,7 @@ def _involute_gear_profile(
     bore_diameter,
     flank_segments,
     arc_segments,
+    backlash=0.0,
 ):
     """Return closed-loop points for a standard full-depth involute spur gear."""
     module = _finite_positive("module", module)
@@ -3484,6 +4330,9 @@ def _involute_gear_profile(
     bore_diameter = _finite_float("bore_diameter", bore_diameter)
     if bore_diameter < 0:
         raise ValueError("bore_diameter must be zero or greater")
+    backlash = _finite_float("backlash", backlash)
+    if backlash < 0.0 or backlash >= math.pi * module / 2.0:
+        raise ValueError("backlash must be non-negative and smaller than the standard pitch tooth thickness")
     flank_segments = int(flank_segments)
     arc_segments = int(arc_segments)
     if not 4 <= flank_segments <= 40:
@@ -3513,7 +4362,9 @@ def _involute_gear_profile(
     # external gear flank, the tooth half-angle must therefore shrink as the
     # radius grows.  Anchoring at the pitch circle gives exactly pi*m/2 tooth
     # thickness there and prevents the previously generated inverted teeth.
-    half_pitch_tooth = math.pi / (2.0 * teeth)
+    # Reduce total tooth thickness at the pitch circle by ``backlash`` while
+    # retaining the same involute base curve and standard full-depth radii.
+    half_pitch_tooth = math.pi / (2.0 * teeth) - backlash / (2.0 * pitch_radius)
     flank_rotation = half_pitch_tooth + involute_angle(pitch_t)
     start_half_angle = flank_rotation - involute_angle(start_t)
     outside_half_angle = flank_rotation - involute_angle(outside_t)
@@ -3591,6 +4442,7 @@ def _involute_gear_profile(
         "pitch_tooth_thickness": pitch_tooth_thickness,
         "outside_tooth_thickness": outside_tooth_thickness,
         "root_tooth_thickness": root_tooth_thickness,
+        "backlash": backlash,
         "tooth_thickness_decreases_outward": (
             outside_tooth_thickness
             < pitch_tooth_thickness
@@ -3623,6 +4475,7 @@ def _op_create_involute_gear(params):
         params.get("bore_diameter", 10.0),
         params.get("flank_segments", 10),
         params.get("arc_segments", 4),
+        params.get("backlash", 0.0),
     )
 
     work = _work_part()
@@ -11319,6 +12172,10 @@ _OPS = {
     "inspect_assembly": _op_inspect_assembly,
     "add_component": _op_add_component,
     "move_component": _op_move_component,
+    "create_exploded_view": _op_create_exploded_view,
+    "create_exploded_animation": _op_create_exploded_animation,
+    "control_exploded_animation": _op_control_exploded_animation,
+    "inspect_exploded_content": _op_inspect_exploded_content,
     "add_assembly_constraint": _op_add_assembly_constraint,
     "inspect_assembly_constraints": _op_inspect_assembly_constraints,
     "extract_face_surface": _op_extract_face_surface,

@@ -49,7 +49,7 @@ Stop the bridge by closing NX, or explicitly unload `NXMcPRemotingServer.dll` wi
 - Shape features: `extrude_sketch`, `revolve_sketch`, `sweep_sketch`, `loft_sketches` (solid or sheet output).
 - Detail features: `create_cylindrical_hole`, `boolean_bodies`, `linear_pattern_feature`, `mirror_feature`, `fillet_edges`, `chamfer_edges`, `shell_body`.
 - Exchange: `export_exchange` and `import_exchange` for workspace-scoped STEP AP203/AP214/AP242 and Parasolid `.x_t`/`.x_b` files.
-- Assemblies: `add_component`, `move_component`, `add_assembly_constraint`, `inspect_assembly`, and `inspect_assembly_constraints`; persistent fix/touch/fit/concentric/distance/parallel/perpendicular/angle/align-lock constraints include solver-status readback.
+- Assemblies: `add_component`, `move_component`, `add_assembly_constraint`, `inspect_assembly`, and `inspect_assembly_constraints`; persistent fix/touch/fit/concentric/distance/parallel/perpendicular/angle/align-lock constraints include solver-status readback. Version 0.21 adds native `create_exploded_view`, `create_exploded_animation`, `control_exploded_animation`, and `inspect_exploded_content` tools. Version 0.22 extends Animation Designer steps with rotation-only motion and named solution selection.
 - Surfaces: `extract_face_surface`, `offset_surface`, `trim_sheet_body`, and `sew_sheet_bodies` with indexed topology input and result-body readback.
 - Sheet metal: `create_sheet_metal_tab`, `create_sheet_metal_flange`, `create_sheet_metal_bend`, `create_flat_pattern`, and `export_flat_pattern_dxf`; the standalone bend tool accepts a stable target-face selector and a bend-line sketch.
 - Drafting: `create_drawing_sheet`, `create_projected_view`, `create_drafting_note`, `create_drawing_linear_dimension`, and `inspect_drawing_annotations`. Linear dimensions are associative to stably selected model edges and return the measured size.
@@ -57,8 +57,83 @@ Stop the bridge by closing NX, or explicitly unload `NXMcPRemotingServer.dll` wi
 - Machine build and simulation: `inspect_machine_source_profile` inspects a locally aliased machine `.prt` without displaying it, and `inspect_machine_kinematic_plan` converts an external definition into a path-redacted NX build plan. Version 0.19 materializes the official NX Classic BC template, binds grouped OEM geometry, retargets all 25 template junctions to OEM absolute coordinates, applies six-axis limits, and verifies the controller channel and five-axis milling chain. Live NX 2412 readback proved X/Y/Z/S/B/C, 31 components, 25 junctions, `TNC_640`, and `Z-Y-X-B-C`. `export_machine_kit_from_reference` avoids the NX 2412 `MachineKitBuilder` 580055 post-generation defect by using an NX-exported reference kit as the valid container, replacing its graphics with the saved OEM model, and removing private metadata. If NX rejects a repeated reference export, overwrite mode may reuse only an already verified, complete, sanitized official container. `import_machine_kit_readback` imports only against temporary shadow library roots, verifies the global machine database is unchanged, opens the imported part non-display, and can run an OEM-defined initial-position static clearance analysis.
 - Version 0.20 closes the CAM-to-machine gap. `bind_isolated_machine_kit_to_cam` imports the generated MTK into a persistent workspace shadow library, repeats NX readback/static-collision validation, and mounts it into the current CAM setup without changing the global machine database. `inspect_machine_simulation_readiness` now checks X/Y/Z/B/C limit records, generated paths, parameterized cutter/shank/holder geometry, part, stock, and optional fixture geometry. Protected simulation uses an NX-AppDomain .NET runtime so `start_machine_simulation_with_collision_stop`, `inspect_active_machine_simulation`, and `stop_active_machine_simulation` share one real NX control panel across separate MCP calls. Collision, machine-collision, axis-limit, holder, tool/part, tool/IPW, rapid-through-IPW stops, and fine material removal are forced on.
 - Version 0.20.1 resolves the OEM machine-reference location into the Classic BC template machine-zero frame before retargeting junctions. MTK export can keep a classified library reference while assigning a unique `graphics_file_name`, preventing NX's loaded-part-name cache from reopening stale machine geometry. Same-libref `reload_existing` validates the isolated import and static collision pairs before unloading the current machine; `restore_machine_build_recovery_part` returns safely to the original CAM part after Machine Tool Builder work.
+- Version 0.21 creates saved NX-native assembly explosions (`NXOpen.Assemblies.Explosion`) and Animation Designer movements (`NXOpen.AnimationDesigner.AnimatedExplode`). Movement vectors, distances, component occurrences, step timing, and native-object readback are explicit; playback uses the NX application and timeline commands instead of screen coordinates.
+- Version 0.22 lets each Animation Designer step combine translation with full `spin`/`revolutions` and a residual `angle` in degrees. A caller may provide `solution_name` to create or reuse an isolated native solution, which keeps gear-motion timelines separate from service exploded animations.
 - Locked NC output: `postprocess_cam_program_locked` is disabled unless `NX_MCP_ENABLE_POSTPROCESS=1` is set and the caller supplies the exact verification confirmation. Its output is still explicitly marked non-certified and requires independent machine simulation, dry run, and operator approval.
 - Specialized/helper: `create_involute_gear`; `run_python` for NXOpen gaps when explicitly enabled.
+
+## Native exploded views and animations (0.22)
+
+Call `inspect_assembly` first and use an occurrence's exact `name`, `display_name`, or `journal_id` as each component ID. A deterministic static exploded view accepts movement groups:
+
+```json
+{
+  "name": "SERVICE_EXPLODED_VIEW",
+  "moves": [
+    {
+      "name": "cover_lift",
+      "component_ids": ["UPPER_COVER"],
+      "direction": [0, 1, 0],
+      "distance": 190
+    },
+    {
+      "name": "end_covers",
+      "component_ids": ["INPUT_END_COVER", "OUTPUT_END_COVER"],
+      "direction": [0, 0, 1],
+      "distance": 85
+    }
+  ],
+  "replace_existing": true,
+  "show": true,
+  "save": true
+}
+```
+
+Pass that object to `create_exploded_view`. Omit `moves` to use NX auto-explode for all components, or pass `component_ids` to auto-explode only selected occurrences.
+
+For an approximately nine-second staged sequence, call `create_exploded_animation` with an exact timeline. A component may occur in more than one step:
+
+```json
+{
+  "animation_name": "GEARBOX_9S",
+  "steps": [
+    {"name": "cover", "component_ids": ["UPPER_COVER"], "start_time": 0.3, "duration": 1.4, "direction": [0, 1, 0], "distance": 190},
+    {"name": "covers", "component_ids": ["INPUT_END_COVER", "OUTPUT_END_COVER"], "start_time": 1.6, "duration": 1.4, "direction": [0, 0, 1], "distance": 85},
+    {"name": "shafts", "component_ids": ["INPUT_SHAFT", "INTERMEDIATE_SHAFT", "OUTPUT_SHAFT"], "start_time": 3.0, "duration": 3.0, "direction": [1, 0, 0], "distance": 125},
+    {"name": "gears", "component_ids": ["INPUT_GEAR", "OUTPUT_GEAR"], "start_time": 6.0, "duration": 3.0, "direction": [0, 1, 0], "distance": 70}
+  ],
+  "show_flow_lines": true,
+  "replace_existing": true,
+  "save": true
+}
+```
+
+Playback requires separate MCP calls because NX must process the application switch before enabling its timeline controls:
+
+1. `control_exploded_animation(action="activate")`
+2. `control_exploded_animation(action="restart")`
+3. `control_exploded_animation(action="play")`
+
+Other actions are `pause`, `stop`, `goto_end`, `timeline`, and `deactivate`. `inspect_exploded_content` reads back saved static explosions, displaced component vectors, Animation Designer objects, motion-object membership, and step counts. The result remains natively playable from NX Animation Designer after the `.prt` is reopened.
+
+Rotation-only steps use the same tool. `direction` is the signed rotation axis, `revolutions` (alias `spin`) is the number of full turns, and `angle` (alias `angle_degrees`) is the residual angle in degrees. This two-stage 4:1 by 4:1 example runs for ten seconds and preserves the opposite direction at each external gear mesh:
+
+```json
+{
+  "animation_name": "GEAR_ROTATION_10S",
+  "solution_name": "GEAR_ROTATION_SOLUTION",
+  "steps": [
+    {"name": "input", "component_ids": ["GEAR_1_INPUT"], "start_time": 0, "duration": 10, "revolutions": 4, "direction": [0, 0, 1]},
+    {"name": "stage1", "component_ids": ["GEAR_2_STAGE1"], "start_time": 0, "duration": 10, "revolutions": 1, "direction": [0, 0, -1]},
+    {"name": "stage2", "component_ids": ["GEAR_3_STAGE2"], "start_time": 0, "duration": 10, "revolutions": 1, "direction": [0, 0, -1]},
+    {"name": "output", "component_ids": ["GEAR_4_OUTPUT"], "start_time": 0, "duration": 10, "angle": 90, "direction": [0, 0, 1]}
+  ],
+  "replace_existing": true,
+  "save": true
+}
+```
+
+At least one of `distance`, `revolutions`/`spin`, or `angle` must be non-zero. Use occurrence IDs returned by `inspect_assembly`; the tool reads back each native step's selected components, duration, translation, spin, residual angle, and axis before reporting success.
 
 ## Verification
 

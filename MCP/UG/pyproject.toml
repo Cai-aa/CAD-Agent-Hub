@@ -1,6 +1,6 @@
 [project]
 name = "nx-mcp"
-version = "0.20.1"
+version = "0.22.0"
 description = "MCP server driving a live Siemens NX 2412 session over a non-blocking local remoting bridge."
 requires-python = ">=3.11"
 dependencies = [
