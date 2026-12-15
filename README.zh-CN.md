@@ -10,7 +10,7 @@ English documentation: [README.md](README.md)
 | --- | --- |
 | [`MCP/AutoCAD`](MCP/AutoCAD) | AutoCAD 2024 MCP Server 与原生 DWG 绘图桥 |
 | [`MCP/CATIA`](MCP/CATIA) | CATIA V5 建模与原生 Analysis MCP Server |
-| [`MCP/Solidworks`](MCP/Solidworks) | 有状态的 SolidWorks 建模 MCP Server |
+| [`MCP/Solidworks`](MCP/Solidworks) | 有状态的 SolidWorks 建模、装配与原生工程图（`.SLDDRW`）MCP Server |
 | [`MCP/UG`](MCP/UG) | Siemens NX/UG MCP Server 与 NX 内桥接程序 |
 | [`MCP/EPLAN`](MCP/EPLAN) | EPLAN 2.9 原生审查 MCP、C# Add-in 与受限工作站绘图扩展 |
 | [`skills/eplan-native-design`](skills/eplan-native-design) | PLC 盒、公共端、端子和原生连线设计与复核 Skill |
@@ -33,5 +33,5 @@ English documentation: [README.md](README.md)
 
 - [Native SolidWorks MCP and configuration](MCP/Solidworks/README.md)
 - [PDF drawing evidence pipeline](MCP/DrawingModeling/README.md)
-- [CAD modeling Skill](skills/solidworks-cad-agent/SKILL.md) and [drawing Skill](skills/solidworks-drawing-modeling/SKILL.md)
+- [CAD 建模 Skill](skills/solidworks-cad-agent/SKILL.md)、[3D→2D 工程图出图 Skill](skills/solidworks-engineering-drawing/SKILL.md) 与 [2D PDF 识图重建 Skill](skills/solidworks-drawing-modeling/SKILL.md)
 - [Chinese feature trees, geometry rules and validation](MCP/Solidworks/docs/modeling-guidelines.zh-CN.md)

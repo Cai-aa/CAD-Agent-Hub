@@ -288,6 +288,13 @@ def _as_list(value: Any) -> list[Any]:
     return [value]
 
 
+def _safe_empty_callout() -> Any:
+    try:
+        return _empty_callout()
+    except ImportError:
+        return None
+
+
 def _double_array_variant(values: list[float]) -> Any:
     """Wrap numeric arrays as SAFEARRAY(VT_R8) for SolidWorks COM setters, with tuple fallback for mocks."""
     try:
@@ -1237,7 +1244,7 @@ def manage_sheet(
         raise ContractError("Cannot delete the last remaining drawing sheet")
     model.ClearSelection2(True)
     selected = bool(
-        model.Extension.SelectByID2(target, "SHEET", 0.0, 0.0, 0.0, False, 0, _empty_callout(), 0)
+        model.Extension.SelectByID2(target, "SHEET", 0.0, 0.0, 0.0, False, 0, _safe_empty_callout(), 0)
     )
     if not selected:
         raise RuntimeError(f"Could not select sheet '{target}' for deletion")
@@ -1351,7 +1358,7 @@ def _select_view(model: Any, view_name: str) -> bool:
     model.ClearSelection2(True)
     return bool(
         model.Extension.SelectByID2(
-            view_name, "DRAWINGVIEW", 0.0, 0.0, 0.0, False, 0, _empty_callout(), 0
+            view_name, "DRAWINGVIEW", 0.0, 0.0, 0.0, False, 0, _safe_empty_callout(), 0
         )
     )
 
@@ -3337,13 +3344,16 @@ def generate_engineering_drawing(
                 res = app.OpenDoc6(str(src_path), doc_type, 1, "", 0, 0)
                 opened = res[0] if isinstance(res, tuple) else res
             except Exception:
-                import pythoncom
-                from win32com.client import VARIANT
+                try:
+                    import pythoncom
+                    from win32com.client import VARIANT
 
-                e_var = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
-                w_var = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
-                res = app.OpenDoc6(str(src_path), doc_type, 1, "", e_var, w_var)
-                opened = res[0] if isinstance(res, tuple) else res
+                    e_var = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+                    w_var = VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, 0)
+                    res = app.OpenDoc6(str(src_path), doc_type, 1, "", e_var, w_var)
+                    opened = res[0] if isinstance(res, tuple) else res
+                except ImportError:
+                    opened = None
             src_doc = opened
     else:
         active = getattr(app, "ActiveDoc", None)

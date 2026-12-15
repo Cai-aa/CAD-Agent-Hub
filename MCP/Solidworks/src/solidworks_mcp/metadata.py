@@ -166,6 +166,20 @@ def _read_custom_property(manager: Any, name: str) -> dict[str, Any]:
             "link_to_property": bool(link_to_property.value),
         }
     except ImportError as exc:
+        if not hasattr(manager, "_oleobj_"):
+            try:
+                result = manager.Get6(name, False)
+                if isinstance(result, tuple) and len(result) >= 5:
+                    return {
+                        "name": name,
+                        "result_code": int(result[0]),
+                        "raw_value": str(result[1]),
+                        "resolved_value": str(result[2]),
+                        "was_resolved": bool(result[3]),
+                        "link_to_property": bool(result[4]),
+                    }
+            except Exception:
+                pass
         raise RuntimeError("pywin32 is required to read SolidWorks custom properties") from exc
 
 
