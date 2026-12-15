@@ -50,10 +50,64 @@ class ServerCompatibilityTests(unittest.TestCase):
                 "solidworks_bind_document",
                 "solidworks_operation_result",
                 "solidworks_review_feature_graph",
+                "solidworks_list_drawing_templates",
+                "solidworks_create_drawing",
+                "solidworks_inspect_drawing",
+                "solidworks_manage_sheet",
+                "solidworks_add_drawing_views",
+                "solidworks_add_section_view",
+                "solidworks_add_detail_view",
+                "solidworks_edit_drawing_view",
+                "solidworks_insert_model_items",
+                "solidworks_add_drawing_dimensions_and_marks",
+                "solidworks_add_drawing_annotation",
+                "solidworks_insert_drawing_table",
+                "solidworks_export_drawing",
+                "solidworks_generate_engineering_drawing",
             }.issubset(names)
         )
-        for name in ("solidworks_add_mate", "solidworks_insert_component", "solidworks_add_distance_motor"):
-            self.assertIn("document_token", by_name[name].inputSchema["properties"])
+        def _schema(tool):
+            return getattr(tool, "inputSchema", None) or getattr(tool, "input_schema")
+
+        for name in (
+            "solidworks_add_mate",
+            "solidworks_insert_component",
+            "solidworks_add_distance_motor",
+            "solidworks_manage_sheet",
+            "solidworks_add_drawing_views",
+            "solidworks_add_section_view",
+            "solidworks_add_detail_view",
+            "solidworks_edit_drawing_view",
+            "solidworks_insert_model_items",
+            "solidworks_add_drawing_dimensions_and_marks",
+            "solidworks_add_drawing_annotation",
+            "solidworks_insert_drawing_table",
+            "solidworks_export_drawing",
+        ):
+            self.assertIn("document_token", _schema(by_name[name])["properties"])
+
+    def test_all_tool_schemas_are_draft_2020_12_compatible(self) -> None:
+        tools = asyncio.run(mcp.list_tools())
+        self.assertGreaterEqual(len(tools), 70)
+
+        def walk(node, path: str) -> None:
+            if isinstance(node, dict):
+                if "items" in node:
+                    self.assertNotIsInstance(
+                        node["items"],
+                        list,
+                        f"Draft-07 array-style items found at {path}",
+                    )
+                for key, value in node.items():
+                    walk(value, f"{path}.{key}")
+            elif isinstance(node, list):
+                for idx, value in enumerate(node):
+                    walk(value, f"{path}[{idx}]")
+
+        for tool in tools:
+            schema = getattr(tool, "inputSchema", None) or getattr(tool, "input_schema")
+            self.assertEqual(schema.get("type"), "object", f"{tool.name} root schema must be object")
+            walk(schema, tool.name)
 
 
 if __name__ == "__main__":

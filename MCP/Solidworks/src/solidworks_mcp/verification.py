@@ -124,6 +124,19 @@ def verify_model(model, expected_names=(), expected_volume_m3=None):
                     actual_m3=volume,
                 )
             result["analytic_volume_verified"] = True
+    elif kind == 3:
+        try:
+            drawing = model if hasattr(model, "GetSheetNames") else _cast_to(model, "DrawingDoc")
+            raw_sheets = _com_value(drawing, "GetSheetNames")
+            sheets = list(raw_sheets) if isinstance(raw_sheets, (list, tuple)) else ([raw_sheets] if raw_sheets else [])
+            result["sheet_count"] = len(sheets)
+            result["sheet_names"] = [str(s) for s in sheets]
+            cur_sheet = _com_value(drawing, "GetCurrentSheet")
+            raw_views = _com_value(cur_sheet, "GetViews") if cur_sheet is not None else None
+            views = list(raw_views) if isinstance(raw_views, (list, tuple)) else ([raw_views] if raw_views else [])
+            result["active_sheet_view_count"] = len(views)
+        except Exception:
+            pass
     return result
 
 

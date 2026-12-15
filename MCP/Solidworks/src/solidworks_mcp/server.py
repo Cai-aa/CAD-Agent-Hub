@@ -3,14 +3,14 @@ from __future__ import annotations
 import json
 import uuid
 from typing import Any
-from mcp.server.fastmcp.exceptions import ToolError
-
 try:
-    # MCP SDK 2.x promotes the high-level server to the public mcp.server API.
+    # MCP SDK 2.x promotes the high-level server and exceptions to mcp.server.
     from mcp.server import MCPServer as MCPApplication
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:  # pragma: no cover - exercised only with MCP SDK 1.x
     # MCP SDK 1.x exposed the same decorator-based API as FastMCP.
     from mcp.server.fastmcp import FastMCP as MCPApplication
+    from mcp.server.fastmcp.exceptions import ToolError
 
 from .safety import SafetyError, expected_document
 from .contracts import ContractError
@@ -24,7 +24,11 @@ mcp = MCPApplication(
         "Use Chinese display_name with stable graph IDs; use name_map for subsequent edits. "
         "Review complex intersections with solidworks_review_feature_graph; offline review is not CAD verification. "
         "Inspect the active document, then bind its exact title/path with solidworks_bind_document. "
-        "Pass the returned document_token to every existing-model write. New part tools return their own token. "
+        "Pass the returned document_token to every existing-model write. New part/assembly/drawing tools return their own token. "
+        "For 3D-to-2D engineering drawings (.SLDDRW), prefer solidworks_generate_engineering_drawing for one-click GB/ISO drawing packages "
+        "(auto paper/scale, 3-views + iso, optional section/detail views, model items, centerlines, notes, title block, BOM + balloons, PDF/DWG/BMP export), "
+        "or compose step-by-step with solidworks_create_drawing, solidworks_add_drawing_views, solidworks_add_section_view, solidworks_add_detail_view, "
+        "solidworks_insert_model_items, solidworks_add_drawing_dimensions_and_marks, solidworks_add_drawing_annotation, solidworks_insert_drawing_table, and solidworks_export_drawing. "
         "Never retry a failed or timed-out mutation under a new ID without inspecting its outcome. "
         "Use solidworks_operation_result after a timeout. Saves refuse overwrite unless explicitly requested. "
         "Partial failures block writes until inspected and explicitly acknowledged on rebind. Runtime reload is disabled."
@@ -1061,6 +1065,526 @@ def solidworks_operation_result(request_id: str) -> dict[str, Any]:
     """Read durable RUNNING/SUCCEEDED/FAILED/UNKNOWN outcome without entering COM."""
     return _result(
         "operation_result", lambda: executor.session.operation_result(request_id)
+    )
+
+
+# ----------------------------------------------------------------------
+# Engineering Drawing Tools (.SLDDRW)
+# ----------------------------------------------------------------------
+
+
+@mcp.tool()
+def solidworks_list_drawing_templates() -> dict[str, Any]:
+    """Discover local SolidWorks .drwdot drawing templates, .slddrt sheet formats, and .sldbomtbt BOM templates."""
+    return _result("list_drawing_templates", lambda: executor.list_drawing_templates())
+
+
+@mcp.tool()
+def solidworks_create_drawing(
+    paper_size: str = "A3",
+    template_path: str | None = None,
+    projection: str = "first_angle",
+    scale_numerator: float = 1.0,
+    scale_denominator: float = 1.0,
+    sheet_name: str | None = None,
+    custom_width_mm: float | None = None,
+    custom_height_mm: float | None = None,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """Create a new native SolidWorks drawing (.SLDDRW), configure GB/ISO or ANSI sheet properties, and bind its token."""
+    return _result(
+        "create_drawing",
+        lambda: executor.create_drawing(
+            _request_id(request_id),
+            paper_size=paper_size,
+            template_path=template_path,
+            projection=projection,
+            scale_numerator=scale_numerator,
+            scale_denominator=scale_denominator,
+            sheet_name=sheet_name,
+            custom_width_mm=custom_width_mm,
+            custom_height_mm=custom_height_mm,
+        ),
+    )
+
+
+@mcp.tool()
+def solidworks_inspect_drawing(
+    include_dimensions: bool = True,
+    include_notes: bool = True,
+    include_tables: bool = True,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """Inspect the active drawing's sheets, views (positions/outlines/scales/styles), dimensions, notes, and tables."""
+    return _result(
+        "inspect_drawing",
+        lambda: executor.inspect_drawing(
+            _request_id(request_id),
+            include_dimensions=include_dimensions,
+            include_notes=include_notes,
+            include_tables=include_tables,
+        ),
+    )
+
+
+@mcp.tool()
+def solidworks_manage_sheet(
+    action: str,
+    sheet_name: str | None = None,
+    new_name: str | None = None,
+    paper_size: str = "A3",
+    scale_numerator: float = 1.0,
+    scale_denominator: float = 1.0,
+    projection: str = "first_angle",
+    custom_width_mm: float | None = None,
+    custom_height_mm: float | None = None,
+    sheet_format_path: str | None = None,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Manage sheets in the active drawing: action in add, activate, setup, rename, or delete."""
+    return _result(
+        "manage_sheet",
+        lambda: executor.manage_sheet(
+            _request_id(request_id),
+            action,
+            sheet_name=sheet_name,
+            new_name=new_name,
+            paper_size=paper_size,
+            scale_numerator=scale_numerator,
+            scale_denominator=scale_denominator,
+            projection=projection,
+            custom_width_mm=custom_width_mm,
+            custom_height_mm=custom_height_mm,
+            sheet_format_path=sheet_format_path,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_add_drawing_views(
+    model_path: str | None = None,
+    layout_mode: str = "standard_3view_iso",
+    view_orientation: str = "front",
+    parent_view_name: str | None = None,
+    projection_direction: str = "right",
+    position_mm: list[float] | None = None,
+    configuration: str | None = None,
+    display_mode: str = "hidden_lines_removed",
+    iso_display_mode: str = "shaded_with_edges",
+    tangent_edges: str = "visible",
+    scale_numerator: float | None = None,
+    scale_denominator: float | None = None,
+    flat_pattern_hide_bend_lines: bool = False,
+    flip_view: bool = False,
+    include_bom_clearance: bool = False,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Place drawing views: standard_3view, standard_3view_iso, single, projected, auxiliary, or sheet-metal flat_pattern."""
+    return _result(
+        "add_drawing_views",
+        lambda: executor.add_drawing_views(
+            _request_id(request_id),
+            model_path=model_path,
+            layout_mode=layout_mode,
+            view_orientation=view_orientation,
+            parent_view_name=parent_view_name,
+            projection_direction=projection_direction,
+            position_mm=position_mm,
+            configuration=configuration,
+            display_mode=display_mode,
+            iso_display_mode=iso_display_mode,
+            tangent_edges=tangent_edges,
+            scale_numerator=scale_numerator,
+            scale_denominator=scale_denominator,
+            flat_pattern_hide_bend_lines=flat_pattern_hide_bend_lines,
+            flip_view=flip_view,
+            include_bom_clearance=include_bom_clearance,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_add_section_view(
+    parent_view_name: str,
+    cut_orientation: str = "vertical",
+    cut_offset_mm: float = 0.0,
+    cut_points_mm: list[list[float]] | None = None,
+    label: str = "A",
+    flip_direction: bool = False,
+    not_aligned: bool = False,
+    exclude_fasteners: bool = True,
+    excluded_components: list[str] | None = None,
+    section_depth_mm: float = 0.0,
+    position_mm: list[float] | None = None,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Create a vertical, horizontal, stepped offset, or partial-depth section view from an existing drawing view."""
+    return _result(
+        "add_section_view",
+        lambda: executor.add_section_view(
+            _request_id(request_id),
+            parent_view_name,
+            cut_orientation=cut_orientation,
+            cut_offset_mm=cut_offset_mm,
+            cut_points_mm=cut_points_mm,
+            label=label,
+            flip_direction=flip_direction,
+            not_aligned=not_aligned,
+            exclude_fasteners=exclude_fasteners,
+            excluded_components=excluded_components,
+            section_depth_mm=section_depth_mm,
+            position_mm=position_mm,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_add_detail_view(
+    parent_view_name: str,
+    radius_mm: float = 15.0,
+    center_offset_mm: list[float] | None = None,
+    circle_center_mm: list[float] | None = None,
+    scale_numerator: float = 2.0,
+    scale_denominator: float = 1.0,
+    label: str = "B",
+    position_mm: list[float] | None = None,
+    full_outline: bool = True,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Create a magnified circular detail view from an existing drawing view."""
+    return _result(
+        "add_detail_view",
+        lambda: executor.add_detail_view(
+            _request_id(request_id),
+            parent_view_name,
+            radius_mm=radius_mm,
+            center_offset_mm=center_offset_mm,
+            circle_center_mm=circle_center_mm,
+            scale_numerator=scale_numerator,
+            scale_denominator=scale_denominator,
+            label=label,
+            position_mm=position_mm,
+            full_outline=full_outline,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_edit_drawing_view(
+    view_name: str,
+    position_mm: list[float] | None = None,
+    scale_numerator: float | None = None,
+    scale_denominator: float | None = None,
+    use_sheet_scale: bool | None = None,
+    display_mode: str | None = None,
+    tangent_edges: str | None = None,
+    configuration: str | None = None,
+    visible: bool | None = None,
+    angle_deg: float | None = None,
+    rename_to: str | None = None,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Move, rescale, restyle, rotate, hide/show, or rename an existing drawing view."""
+    return _result(
+        "edit_drawing_view",
+        lambda: executor.edit_drawing_view(
+            _request_id(request_id),
+            view_name,
+            position_mm=position_mm,
+            scale_numerator=scale_numerator,
+            scale_denominator=scale_denominator,
+            use_sheet_scale=use_sheet_scale,
+            display_mode=display_mode,
+            tangent_edges=tangent_edges,
+            configuration=configuration,
+            visible=visible,
+            angle_deg=angle_deg,
+            rename_to=rename_to,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_insert_model_items(
+    view_name: str | None = None,
+    include_marked_dimensions: bool = True,
+    include_unmarked_dimensions: bool = False,
+    include_hole_callouts: bool = True,
+    include_hole_wizard_dimensions: bool = True,
+    include_datums: bool = True,
+    include_gdt: bool = True,
+    include_surface_finish: bool = True,
+    eliminate_duplicates: bool = True,
+    hidden_feature_dims: bool = False,
+    auto_arrange_dimensions: bool = True,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Import 3D model dimensions, hole callouts, datums, GD&T, and surface finish into drawing views and auto-arrange."""
+    return _result(
+        "insert_model_items",
+        lambda: executor.insert_model_items(
+            _request_id(request_id),
+            view_name=view_name,
+            include_marked_dimensions=include_marked_dimensions,
+            include_unmarked_dimensions=include_unmarked_dimensions,
+            include_hole_callouts=include_hole_callouts,
+            include_hole_wizard_dimensions=include_hole_wizard_dimensions,
+            include_datums=include_datums,
+            include_gdt=include_gdt,
+            include_surface_finish=include_surface_finish,
+            eliminate_duplicates=eliminate_duplicates,
+            hidden_feature_dims=hidden_feature_dims,
+            auto_arrange_dimensions=auto_arrange_dimensions,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_add_drawing_dimensions_and_marks(
+    view_name: str | None = None,
+    add_center_marks: bool = True,
+    add_centerlines: bool = True,
+    extended_lines: bool = True,
+    include_slots: bool = True,
+    include_fillets: bool = False,
+    add_overall_dimensions: bool = False,
+    overall_offset_mm: float = 12.0,
+    dimension_updates: list[dict[str, Any]] | None = None,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Insert center marks, centerlines, automatic overall bounding dimensions, and apply prefixes/suffixes/tolerances/fits."""
+    return _result(
+        "add_drawing_dimensions_and_marks",
+        lambda: executor.add_drawing_dimensions_and_marks(
+            _request_id(request_id),
+            view_name=view_name,
+            add_center_marks=add_center_marks,
+            add_centerlines=add_centerlines,
+            extended_lines=extended_lines,
+            include_slots=include_slots,
+            include_fillets=include_fillets,
+            add_overall_dimensions=add_overall_dimensions,
+            overall_offset_mm=overall_offset_mm,
+            dimension_updates=dimension_updates,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_add_drawing_annotation(
+    annotation_type: str,
+    position_mm: list[float] | None = None,
+    text: str | None = None,
+    lines: list[str] | None = None,
+    preset: str | None = None,
+    angle_deg: float = 0.0,
+    symbol_type: str = "machining_required",
+    max_roughness: str = "Ra 3.2",
+    min_roughness: str = "",
+    production_method: str = "",
+    lay_symbol: str = "none",
+    gdt_symbol: str = "flatness",
+    tolerance_value: str = "0.05",
+    diameter_symbol: bool = False,
+    material_condition: str = "",
+    datum1: str = "",
+    datum2: str = "",
+    datum3: str = "",
+    datum_label: str = "A",
+    title_block_fields: dict[str, Any] | None = None,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Add engineering notes (with GB presets), surface finish, GD&T frames, datum tags, or populate title block properties."""
+    return _result(
+        "add_drawing_annotation",
+        lambda: executor.add_drawing_annotation(
+            _request_id(request_id),
+            annotation_type,
+            position_mm=position_mm,
+            text=text,
+            lines=lines,
+            preset=preset,
+            angle_deg=angle_deg,
+            symbol_type=symbol_type,
+            max_roughness=max_roughness,
+            min_roughness=min_roughness,
+            production_method=production_method,
+            lay_symbol=lay_symbol,
+            gdt_symbol=gdt_symbol,
+            tolerance_value=tolerance_value,
+            diameter_symbol=diameter_symbol,
+            material_condition=material_condition,
+            datum1=datum1,
+            datum2=datum2,
+            datum3=datum3,
+            datum_label=datum_label,
+            title_block_fields=title_block_fields,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_insert_drawing_table(
+    table_type: str,
+    view_name: str | None = None,
+    bom_type: str = "top_level_only",
+    anchor: str = "top_right",
+    position_mm: list[float] | None = None,
+    template_path: str | None = None,
+    configuration: str | None = None,
+    auto_balloons: bool = False,
+    balloon_layout: str = "square",
+    balloon_style: str = "circular",
+    ignore_multiple: bool = True,
+    insert_magnetic_line: bool = True,
+    title: str | None = None,
+    headers: list[str] | None = None,
+    rows: list[list[str]] | None = None,
+    hole_tag_start: str = "A",
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Insert BOM table + auto-balloons, standalone auto_balloons, general parameter table, revision table, or hole table."""
+    return _result(
+        "insert_drawing_table",
+        lambda: executor.insert_drawing_table(
+            _request_id(request_id),
+            table_type,
+            view_name=view_name,
+            bom_type=bom_type,
+            anchor=anchor,
+            position_mm=position_mm,
+            template_path=template_path,
+            configuration=configuration,
+            auto_balloons=auto_balloons,
+            balloon_layout=balloon_layout,
+            balloon_style=balloon_style,
+            ignore_multiple=ignore_multiple,
+            insert_magnetic_line=insert_magnetic_line,
+            title=title,
+            headers=headers,
+            rows=rows,
+            hole_tag_start=hole_tag_start,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_export_drawing(
+    output_base_path: str,
+    formats: list[str] | None = None,
+    sheets_mode: str = "all",
+    sheet_names: list[str] | None = None,
+    overwrite: bool = False,
+    preview_width: int = 1920,
+    preview_height: int = 1080,
+    request_id: str | None = None,
+    document_token: str | None = None,
+) -> dict[str, Any]:
+    """Export the active drawing in batch to PDF (multi-sheet, no popup), DWG, DXF, and/or BMP preview image."""
+    sheets_arg: str | list[str] = sheet_names if sheet_names else sheets_mode
+    return _result(
+        "export_drawing",
+        lambda: executor.export_drawing(
+            _request_id(request_id),
+            output_base_path,
+            formats=formats,
+            sheets=sheets_arg,
+            overwrite=overwrite,
+            preview_width=preview_width,
+            preview_height=preview_height,
+        ),
+        document_token=document_token,
+    )
+
+
+@mcp.tool()
+def solidworks_generate_engineering_drawing(
+    output_drawing_path: str,
+    source_model_path: str | None = None,
+    paper_size: str = "auto",
+    template_path: str | None = None,
+    projection: str = "first_angle",
+    scale_numerator: float | None = None,
+    scale_denominator: float | None = None,
+    layout_mode: str = "standard_3view_iso",
+    configuration: str | None = None,
+    display_mode: str = "hidden_lines_removed",
+    iso_display_mode: str = "shaded_with_edges",
+    include_section_view: bool = False,
+    section_orientation: str = "vertical",
+    section_label: str = "A",
+    detail_views: list[dict[str, Any]] | None = None,
+    insert_model_items: bool = True,
+    add_overall_dimensions: bool = True,
+    add_centerlines: bool = True,
+    add_center_marks: bool = True,
+    technical_notes: list[str] | None = None,
+    note_preset: str | None = "auto",
+    surface_finish_roughness: str | None = None,
+    title_block_fields: dict[str, Any] | None = None,
+    include_bom: bool | None = None,
+    bom_type: str = "top_level_only",
+    bom_template_path: str | None = None,
+    include_balloons: bool | None = None,
+    balloon_layout: str = "square",
+    export_formats: list[str] | None = None,
+    overwrite: bool = False,
+    request_id: str | None = None,
+) -> dict[str, Any]:
+    """One-click engineering drawing generator from a 3D .SLDPRT/.SLDASM: auto paper/scale, 3-views+iso, section/detail, dims/marks, notes/title block, BOM+balloons, and PDF/DWG/DXF/BMP export."""
+    return _result(
+        "generate_engineering_drawing",
+        lambda: executor.generate_engineering_drawing(
+            _request_id(request_id),
+            output_drawing_path,
+            source_model_path=source_model_path,
+            paper_size=paper_size,
+            template_path=template_path,
+            projection=projection,
+            scale_numerator=scale_numerator,
+            scale_denominator=scale_denominator,
+            layout_mode=layout_mode,
+            configuration=configuration,
+            display_mode=display_mode,
+            iso_display_mode=iso_display_mode,
+            include_section_view=include_section_view,
+            section_orientation=section_orientation,
+            section_label=section_label,
+            detail_views=detail_views,
+            insert_model_items_flag=insert_model_items,
+            add_overall_dimensions=add_overall_dimensions,
+            add_centerlines=add_centerlines,
+            add_center_marks=add_center_marks,
+            technical_notes=technical_notes,
+            note_preset=note_preset,
+            surface_finish_roughness=surface_finish_roughness,
+            title_block_fields=title_block_fields,
+            include_bom=include_bom,
+            bom_type=bom_type,
+            bom_template_path=bom_template_path,
+            include_balloons=include_balloons,
+            balloon_layout=balloon_layout,
+            export_formats=export_formats,
+            overwrite=overwrite,
+        ),
     )
 
 

@@ -1,6 +1,6 @@
 ---
 name: solidworks-cad-agent
-description: Use the locally installed CAD-Agent-Hub SolidWorks MCP to inspect, create, and edit native SolidWorks parts on this Windows computer, including feature graphs and parametric gears.
+description: Use the locally installed CAD-Agent-Hub SolidWorks MCP to inspect, create, and edit native SolidWorks parts, assemblies, and 2D engineering drawings (.SLDDRW) on this Windows computer, including feature graphs, parametric gears, and one-click GB/ISO drawing packages.
 ---
 
 # SolidWorks CAD Agent
@@ -15,8 +15,10 @@ Python: `<python-with-solidworks-agent-installed>`.
 Source checkout: `<checkout>/MCP/Solidworks`.
 The installed runtime is a separate pinned copy; edits to the checkout do not update it.
 
-Use `solidworks_health_check` first. The machine uses SolidWorks 2024 templates,
-configured through `SOLIDWORKS_PART_TEMPLATE` and `SOLIDWORKS_ASSEMBLY_TEMPLATE`.
+Use `solidworks_health_check` first. The machine uses SolidWorks templates,
+configured through `SOLIDWORKS_PART_TEMPLATE`, `SOLIDWORKS_ASSEMBLY_TEMPLATE`,
+`SOLIDWORKS_DRAWING_TEMPLATE`, and `SOLIDWORKS_BOM_TEMPLATE` (call
+`solidworks_list_drawing_templates` to discover local `.drwdot`, `.slddrt`, and `.sldbomtbt` files).
 Use `solidworks_connect(start_if_missing=false)` to attach. If the requested CAD
 work requires starting SolidWorks and no instance exists, use
 `start_if_missing=true`. Keep CAD and MCP under the same Windows user and integrity level.
@@ -87,3 +89,10 @@ For version-specific revolve and save behavior read
 TEMP/TMP的修正只对新进程生效，不假定已经运行的旧实例环境随之更新。
 清理只在用户当前授权范围内执行，保留最终模型、参数与来源和关键证据；不强制处理占用文件。
 部署更新前按通用规范检查配置编码和实际启动；Skill正文放在SKILL.md，TOML只保留配置项。
+
+## 工程图自动出图工作流（3D → 2D `.SLDDRW`）
+
+1. **模板发现**：先用 `solidworks_list_drawing_templates` 核实本机 `.drwdot`（A0~A4/A4P）与 `.sldbomtbt` 路径，不猜测模板路径。
+2. **一键出图优先**：常规零件图与装配图优先调用 `solidworks_generate_engineering_drawing`，自动按模型外包框选择标准国标图幅（`auto` 或指定 `A0~A4/A4P`）与标准比例（GB/T 14690），放置第一视角（GB/ISO，默认）或第三视角（ANSI）三视图 + 着色等轴测图、可选全剖/阶梯剖视图与局部放大图、导入模型尺寸并自动排列、补充总长宽高外形尺寸与中心线/中心符号、生成技术要求与标题栏属性、装配体自动插 BOM 明细表与磁力线球标，并批量导出 PDF/DWG/DXF/BMP。
+3. **分步精修**：如需精细调整多页图纸、单个视图位置/比例/显示模式、自定义剖切折线、局部放大圆、公差/配合（如 `H7`/`±0.05`）、形位公差框格、表面粗糙度、基准符号、齿轮参数表/孔表/修订表，按 `solidworks_create_drawing` → `solidworks_manage_sheet` → `solidworks_add_drawing_views` → `solidworks_add_section_view` / `solidworks_add_detail_view` → `solidworks_edit_drawing_view` → `solidworks_insert_model_items` → `solidworks_add_drawing_dimensions_and_marks` → `solidworks_add_drawing_annotation` → `solidworks_insert_drawing_table` → `solidworks_export_drawing` 组合执行。
+4. **回读与视觉验收**：出图完成后必须调用 `solidworks_inspect_drawing` 核对视图数、各视图外包框（确认无重叠、未压住右下角标题栏）、尺寸数及 BOM 行数，并导出 `bmp` 预览图做视觉核验后再交付 `.SLDDRW` / `.pdf` / `.dwg`。详见独立出图指南 [solidworks-engineering-drawing](../solidworks-engineering-drawing/SKILL.md)。

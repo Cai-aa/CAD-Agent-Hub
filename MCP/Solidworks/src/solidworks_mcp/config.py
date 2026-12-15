@@ -21,6 +21,18 @@ class Settings:
             "C:/ProgramData/SolidWorks/SOLIDWORKS 2025/templates/gb_assembly.asmdot",
         )
     )
+    drawing_template: Path = Path(
+        os.getenv(
+            "SOLIDWORKS_DRAWING_TEMPLATE",
+            "C:/ProgramData/SolidWorks/SOLIDWORKS 2025/templates/gb_a3.drwdot",
+        )
+    )
+    bom_template: Path = Path(
+        os.getenv(
+            "SOLIDWORKS_BOM_TEMPLATE",
+            "G:/Program Files/SOLIDWORKS Corp/SOLIDWORKS/lang/chinese-simplified/gb-bom-material.sldbomtbt",
+        )
+    )
     visible: bool = os.getenv("SOLIDWORKS_VISIBLE", "true").lower() == "true"
     operation_cache_size: int = int(os.getenv("SOLIDWORKS_OPERATION_CACHE_SIZE", "128"))
     operation_timeout_seconds: float = float(

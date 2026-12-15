@@ -39,6 +39,8 @@ READ_OPERATIONS = {
     "list_equations",
     "list_mates",
     "list_motion_studies",
+    "list_drawing_templates",
+    "inspect_drawing",
     "lookup_api",
     "bind_document",
     "activate_document",

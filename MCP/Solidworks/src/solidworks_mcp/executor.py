@@ -74,6 +74,24 @@ from .parameters import (
     set_global_variables as update_global_variables,
 )
 from .visual import set_visual_properties as update_visual_properties
+from .drawing import (
+    _configure_sheet,
+    _drawing_doc,
+    add_detail_view as create_detail_view,
+    add_drawing_annotation as create_drawing_annotation,
+    add_drawing_dimensions_and_marks as create_drawing_dimensions_and_marks,
+    add_drawing_views as create_drawing_views,
+    add_section_view as create_section_view,
+    edit_drawing_view as update_drawing_view,
+    export_drawing as export_active_drawing,
+    generate_engineering_drawing as build_engineering_drawing,
+    insert_drawing_table as create_drawing_table,
+    insert_model_items as import_model_items,
+    inspect_drawing as inspect_active_drawing,
+    list_drawing_templates as discover_drawing_templates,
+    manage_sheet as manage_drawing_sheet,
+    resolve_drawing_template,
+)
 from .native_features import execute_plan, feature_names
 from .part_generators import build_parametric_part_graph
 from .primitives import build_sphere_graph
@@ -373,6 +391,26 @@ class SolidWorksExecutor:
             pass
         return model
 
+    def _new_drawing_document(self, app: Any, template: Path) -> Any:
+        if not template.exists():
+            raise ContractError(f"SolidWorks drawing template does not exist: {template}")
+        created_model = app.NewDocument(str(template), 0, 0.0, 0.0)
+        if created_model is None:
+            raise RuntimeError("SolidWorks returned no drawing from NewDocument")
+        active_model = getattr(app, "ActiveDoc", None)
+        if active_model is not None and not same_com_object(active_model, created_model):
+            raise SafetyError(
+                "DOCUMENT_CHANGED",
+                "Active document is not the drawing just created",
+            )
+        model = active_model or created_model
+        self._active_document = model
+        try:
+            self._owned_document_titles.add(str(_com_value(model, "GetTitle")))
+        except Exception:
+            pass
+        return model
+
 
     def _open_documents(self, app: Any) -> list[Any]:
         try:
@@ -446,6 +484,8 @@ class SolidWorksExecutor:
 
     def health_check(self) -> dict[str, Any]:
         part_template = self.settings.part_template
+        drawing_template = getattr(self.settings, "drawing_template", None)
+        bom_template = getattr(self.settings, "bom_template", None)
         return {
             "ok": True,
             "version": __version__,
@@ -454,6 +494,10 @@ class SolidWorksExecutor:
             "platform": "Windows required",
             "part_template": str(part_template),
             "part_template_exists": part_template.exists(),
+            "drawing_template": str(drawing_template) if drawing_template else None,
+            "drawing_template_exists": bool(drawing_template and drawing_template.exists()),
+            "bom_template": str(bom_template) if bom_template else None,
+            "bom_template_exists": bool(bom_template and bom_template.exists()),
             "state_version": self.session.state_version,
             "operation_timeout_seconds": getattr(
                 self.settings, "operation_timeout_seconds", 180.0
@@ -1544,5 +1588,269 @@ class SolidWorksExecutor:
                         result["document_token"] = self._document_token
             result["recovery_required"] = self._recovery_required
             return result
+
+        return self.session.execute(request_id, action)
+
+    # ------------------------------------------------------------------
+    # Engineering Drawing Operations (.SLDDRW)
+    # ------------------------------------------------------------------
+
+    def list_drawing_templates(self) -> dict[str, Any]:
+        app = getattr(self.session, "_application", None)
+        return {"operation": "list_drawing_templates", **discover_drawing_templates(self.settings, app)}
+
+    @request_operation
+    def create_drawing(
+        self,
+        request_id: str,
+        paper_size: str = "A3",
+        template_path: str | None = None,
+        projection: str = "first_angle",
+        scale_numerator: float = 1.0,
+        scale_denominator: float = 1.0,
+        sheet_name: str | None = None,
+        custom_width_mm: float | None = None,
+        custom_height_mm: float | None = None,
+    ) -> dict[str, Any]:
+        def action(app: Any) -> dict[str, Any]:
+            closed_previous = (
+                self._prepare_single_document_test(app)
+                if getattr(self.settings, "single_document_mode", False)
+                else []
+            )
+            tpl = resolve_drawing_template(
+                paper_size, template_path=template_path, settings=self.settings, app=app
+            )
+            model = self._new_drawing_document(app, tpl)
+            drawing = _drawing_doc(model)
+            cur = _com_value(drawing, "GetCurrentSheet")
+            current_name = str(_com_value(cur, "GetName")) if cur is not None else "图纸1"
+            if sheet_name and sheet_name.strip() and cur is not None and sheet_name.strip() != current_name:
+                try:
+                    _com_value(cur, "SetName", sheet_name.strip())
+                    current_name = sheet_name.strip()
+                except Exception:
+                    pass
+            sheet_info = _configure_sheet(
+                drawing,
+                current_name,
+                paper_size=paper_size,
+                scale_numerator=scale_numerator,
+                scale_denominator=scale_denominator,
+                projection=projection,
+                custom_width_mm=custom_width_mm,
+                custom_height_mm=custom_height_mm,
+            )
+            return {
+                "ok": True,
+                "operation": "create_drawing",
+                "document_title": str(_com_value(model, "GetTitle")),
+                "template_used": str(tpl),
+                "sheet": sheet_info,
+                **self._bind_model(model),
+                "single_document_test_mode": getattr(self.settings, "single_document_mode", False),
+                "closed_previous_documents": closed_previous,
+            }
+
+        return self.session.execute(request_id, action)
+
+    @request_operation
+    def inspect_drawing(
+        self,
+        request_id: str,
+        include_dimensions: bool = True,
+        include_notes: bool = True,
+        include_tables: bool = True,
+    ) -> dict[str, Any]:
+        def action(app: Any) -> dict[str, Any]:
+            model = self._active_model(app)
+            if model is None:
+                raise ContractError("No active SolidWorks document")
+            return {
+                "operation": "inspect_drawing",
+                **inspect_active_drawing(
+                    model,
+                    include_dimensions=include_dimensions,
+                    include_notes=include_notes,
+                    include_tables=include_tables,
+                ),
+            }
+
+        return self.session.execute(request_id, action)
+
+    @request_operation
+    def manage_sheet(self, request_id: str, action: str, **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "manage_sheet",
+            lambda model: manage_drawing_sheet(model, action, **options),
+        )
+
+    @request_operation
+    def add_drawing_views(self, request_id: str, **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "add_drawing_views",
+            lambda model: create_drawing_views(model, **options),
+        )
+
+    @request_operation
+    def add_section_view(self, request_id: str, parent_view_name: str, **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "add_section_view",
+            lambda model: create_section_view(model, parent_view_name, **options),
+        )
+
+    @request_operation
+    def add_detail_view(self, request_id: str, parent_view_name: str, **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "add_detail_view",
+            lambda model: create_detail_view(model, parent_view_name, **options),
+        )
+
+    @request_operation
+    def edit_drawing_view(self, request_id: str, view_name: str, **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "edit_drawing_view",
+            lambda model: update_drawing_view(model, view_name, **options),
+        )
+
+    @request_operation
+    def insert_model_items(self, request_id: str, **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "insert_model_items",
+            lambda model: import_model_items(model, **options),
+        )
+
+    @request_operation
+    def add_drawing_dimensions_and_marks(self, request_id: str, **options: Any) -> dict[str, Any]:
+        return self._execute_on_active(
+            request_id,
+            "add_drawing_dimensions_and_marks",
+            lambda model: create_drawing_dimensions_and_marks(model, **options),
+        )
+
+    @request_operation
+    def add_drawing_annotation(self, request_id: str, annotation_type: str, **options: Any) -> dict[str, Any]:
+        def run(app: Any) -> dict[str, Any]:
+            model = self._active_model(app)
+            if model is None:
+                raise RuntimeError("No active SolidWorks document")
+            try:
+                result = create_drawing_annotation(model, annotation_type, app=app, **options)
+                self._require_active_instance(app, model)
+                self._bound_identity = self._identity(model)
+                return {"operation": "add_drawing_annotation", **result}
+            except Exception as exc:
+                self._recovery_required = True
+                raise SafetyError(
+                    "MUTATION_FAILED",
+                    str(exc),
+                    partial_changes_possible=True,
+                    automatic_retry=False,
+                    recovery_required=True,
+                ) from exc
+
+        return self.session.execute(request_id, run)
+
+    @request_operation
+    def insert_drawing_table(self, request_id: str, table_type: str, **options: Any) -> dict[str, Any]:
+        def run(app: Any) -> dict[str, Any]:
+            model = self._active_model(app)
+            if model is None:
+                raise RuntimeError("No active SolidWorks document")
+            try:
+                result = create_drawing_table(
+                    model, table_type, settings=self.settings, app=app, **options
+                )
+                self._require_active_instance(app, model)
+                self._bound_identity = self._identity(model)
+                return {"operation": "insert_drawing_table", **result}
+            except Exception as exc:
+                self._recovery_required = True
+                raise SafetyError(
+                    "MUTATION_FAILED",
+                    str(exc),
+                    partial_changes_possible=True,
+                    automatic_retry=False,
+                    recovery_required=True,
+                ) from exc
+
+        return self.session.execute(request_id, run)
+
+    @request_operation
+    def export_drawing(
+        self,
+        request_id: str,
+        output_base_path: str,
+        formats: list[str] | None = None,
+        sheets: str | list[str] = "all",
+        overwrite: bool = False,
+        preview_width: int = 1920,
+        preview_height: int = 1080,
+    ) -> dict[str, Any]:
+        def run(app: Any) -> dict[str, Any]:
+            model = self._active_model(app)
+            if model is None:
+                raise RuntimeError("No active SolidWorks document")
+            result = export_active_drawing(
+                app,
+                model,
+                output_base_path,
+                formats=formats,
+                sheets=sheets,
+                overwrite=overwrite,
+                raw_save_fn=_raw_save_as,
+                capture_view_fn=capture_model_view,
+                preview_width=preview_width,
+                preview_height=preview_height,
+            )
+            self._require_active_instance(app, model)
+            return {"operation": "export_drawing", **result}
+
+        return self.session.execute(request_id, run)
+
+    @request_operation
+    def generate_engineering_drawing(
+        self,
+        request_id: str,
+        output_drawing_path: str,
+        source_model_path: str | None = None,
+        **options: Any,
+    ) -> dict[str, Any]:
+        def action(app: Any) -> dict[str, Any]:
+            created_holder: list[Any] = []
+
+            def _make_drawing(sw_app: Any, tpl: Path) -> Any:
+                doc = self._new_drawing_document(sw_app, tpl)
+                created_holder.append(doc)
+                return doc
+
+            try:
+                result = build_engineering_drawing(
+                    app,
+                    source_model_path,
+                    output_drawing_path,
+                    settings=self.settings,
+                    new_drawing_fn=_make_drawing,
+                    save_fn=_save_as,
+                    raw_save_fn=_raw_save_as,
+                    capture_view_fn=capture_model_view,
+                    **options,
+                )
+                drawing_model = result.pop("drawing_model")
+                return {
+                    "operation": "generate_engineering_drawing",
+                    **result,
+                    **self._bind_model(drawing_model),
+                }
+            except Exception:
+                if created_holder:
+                    self._close_failed_document(app, created_holder[0])
+                raise
 
         return self.session.execute(request_id, action)

@@ -1,5 +1,15 @@
 # SolidWorks Agent MCP
 
+## 0.7 native engineering drawing module (3D → 2D `.SLDDRW`)
+
+新增完整的 **SolidWorks 2D 工程图自动出图模块**（14 个 MCP 工具 + 独立出图 Skill [solidworks-engineering-drawing](../../skills/solidworks-engineering-drawing/SKILL.md)）：
+- 模板自动发现（`.drwdot` / `.slddrt` / `.sldbomtbt`）、多页图纸管理（`add` / `activate` / `setup` / `rename` / `delete`）、GB/ISO 第一视角与 ANSI 第三视角切换；
+- 自动图幅与 GB/T 14690 标准比例计算、标准三视图 + 着色等轴测图、投影视图、辅助视图、钣金展开图（`flat_pattern`）、全剖/阶梯剖/局部深度剖视图、局部放大视图、以及视图位姿/比例/显示样式调整；
+- 自动导入模型尺寸（Model Items）并自动排列、自动补齐总长宽高外形尺寸、孔中心符号线与中心线、尺寸前缀/后缀/双边/对称/极限/配合公差（如 `H7`/`±0.05`）；
+- 工程注释（内置机加工/钣金/装配/铸造国标技术要求预设）、表面粗糙度符号、形位公差（GD&T）框格、基准符号、标题栏自定义属性自动联动（自动写入模型重量与材料）；
+- 装配体 BOM 明细表（含单元格全量回读）、自动球标与磁力线排布、通用参数表（如齿轮参数表）、修订表、孔表；
+- 一键全自动出图总控工具 `solidworks_generate_engineering_drawing` 与无弹窗多页批量导出 `solidworks_export_drawing`（`PDF` / `DWG` / `DXF` / `BMP`）。
+
 ## 0.6 drawing workflow and reusable modeling rules
 
 新增[PDF工程图证据流程](../DrawingModeling/README.md)、[配置模板](examples/codex-config.example.toml)、
@@ -105,6 +115,7 @@ Skill / AI planner
 - 只读回查装配配合和引用，按组件实例查找平面或圆柱面，并将返回的面引用直接用于配合
 - 文档/组件颜色，以及 Motion Study 和定时直线/旋转位移马达
 - 高层参数化零件：方块、圆柱、管、法兰、阶梯轴
+- 一键与分步原生工程图（`.SLDDRW`）：多页管理、三视图/等轴测/剖视/局部放大/钣金展开视图、模型尺寸与外形尺寸、中心线/中心符号、形位公差/粗糙度/基准/技术要求/标题栏联动、装配体 BOM 明细表与自动球标、通用参数表/修订表/孔表、多页无弹窗 PDF/DWG/DXF/BMP 批量导出
 
 ## 交互性能模式 / Interactive performance mode
 
@@ -134,6 +145,20 @@ $env:SOLIDWORKS_REDRAW_AFTER_OPERATION = 'true'
 - `solidworks_operation_result`
 - `solidworks_connect`
 - `solidworks_lookup_api`
+- `solidworks_list_drawing_templates`
+- `solidworks_create_drawing`
+- `solidworks_inspect_drawing`
+- `solidworks_manage_sheet`
+- `solidworks_add_drawing_views`
+- `solidworks_add_section_view`
+- `solidworks_add_detail_view`
+- `solidworks_edit_drawing_view`
+- `solidworks_insert_model_items`
+- `solidworks_add_drawing_dimensions_and_marks`
+- `solidworks_add_drawing_annotation`
+- `solidworks_insert_drawing_table`
+- `solidworks_export_drawing`
+- `solidworks_generate_engineering_drawing`
 - `solidworks_list_documents`
 - `solidworks_activate_document`
 - `solidworks_get_bounding_box`
