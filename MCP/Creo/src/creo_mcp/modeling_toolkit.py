@@ -12,6 +12,7 @@ from .native_schema import ENTITY_ID
 from .skeleton_tools import ASSEMBLY, NAME, TEMPLATE, helper_protocol, request_json
 
 POINT2 = {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+POINT3 = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
 POINTS2 = {"type": "array", "items": POINT2, "minItems": 3, "maxItems": 1024}
 EDGE_ID_LIST = {"type": "array", "items": ENTITY_ID, "minItems": 1, "maxItems": 512, "uniqueItems": True}
 DATUM_NAME = {"type": "string", "pattern": r"^[A-Za-z0-9_-]{1,31}$"}
@@ -394,6 +395,42 @@ def assembly_cutout(client, args: dict, *, runner: Path) -> dict:
     return result
 
 
+def helical_sweep_feature(client, args: dict, *, runner: Path) -> dict:
+    _check_finite(args)
+    _validate_section(args["section"])
+    if "axis_ref" in args and "axis_direction" in args:
+        raise CreosonError("Specify either axis_ref or axis_direction for helical_sweep_feature, not both.")
+    if "csys_id" in args and "csys_name" in args:
+        raise CreosonError("Specify either csys_id or csys_name for helical_sweep_feature, not both.")
+    if "axis_direction" in args:
+        dx, dy, dz = args["axis_direction"]
+        if hypot(hypot(dx, dy), dz) < 1e-9:
+            raise CreosonError("axis_direction must be a nonzero 3D vector.")
+    if args["mode"] == "cut" and args.get("new_body"):
+        raise CreosonError("new_body is only valid for protrusion helical sweeps, not cuts.")
+
+    data = request_json(client, runner, {"op": "helical_sweep_feature", **args}, writes=True)
+    receipt = _verify_write_receipt(data)
+    result = {
+        **receipt,
+        "mode": args["mode"],
+        "trajectory_feature_id": data.get("trajectory_feature_id"),
+        "trajectory_curve_id": data.get("trajectory_curve_id"),
+        "radius_mm": data.get("radius_mm", float(args["radius_mm"])),
+        "end_radius_mm": data.get("end_radius_mm", float(args.get("end_radius_mm", args["radius_mm"]))),
+        "pitch_mm": data.get("pitch_mm", float(args["pitch_mm"])),
+        "length_mm": data.get("length_mm", float(args["length_mm"])),
+        "turns": data.get("turns", float(args["length_mm"]) / float(args["pitch_mm"])),
+        "right_handed": bool(data.get("right_handed", args.get("right_handed", True))),
+        "section_orientation": data.get("section_orientation", args.get("section_orientation", "constant_axial")),
+        "parametric": bool(data.get("parametric", args.get("parametric", True))),
+    }
+    for key in ("axis_origin_mm", "axis_direction", "parameters", "section_frame"):
+        if key in data:
+            result[key] = data[key]
+    return result
+
+
 def native_part_create(client, args: dict, *, runner: Path) -> dict:
     _check_finite(args)
     data = request_json(client, runner, {"op": "part_create", **args}, writes=True)
@@ -420,9 +457,10 @@ def native_part_save(client, args: dict, *, runner: Path) -> dict:
 
 
 def tools(runner: Path | None) -> dict:
-    if helper_protocol(runner) < 3:
+    protocol = helper_protocol(runner)
+    if protocol < 3:
         return {}
-    return {entry.tool.name: entry for entry in (
+    entries = [
         binding(
             "inspect_references",
             "List referenceable datum planes, datum axes, coordinate systems, planar solid surfaces, edges, and features "
@@ -628,4 +666,49 @@ def tools(runner: Path | None) -> dict:
             required=("model",),
             writes=True,
         ),
-    )}
+    ]
+    if protocol >= 4:
+        entries.append(
+            binding(
+                "helical_sweep_feature",
+                "Create a native parametric helical sweep solid protrusion or cut in a loaded Creo part "
+                "(no STEP import): creates native part parameters (editable pitch/length/radius), a native "
+                "equation helical datum curve along any axis (axis_ref, axis_direction, or CSYS Z), and a "
+                "native constant-section solid Sweep feature, then regenerates and verifies volume delta. "
+                "For solid threads use mode='cut' and section_orientation='constant_axial' (section +X points "
+                "radially inward toward the axis, +Y points along +axis_direction; extend the outer cut profile "
+                "slightly negative e.g. x=-0.1 mm to cleanly break the outer cylinder wall). For coil springs "
+                "use mode='protrusion' and section_orientation='normal_to_trajectory'. Edit the returned "
+                "parameters.pitch_param via creo_edit_parameter + creo_edit_regenerate to dynamically change pitch.",
+                partial(helical_sweep_feature, runner=runner),
+                {
+                    "model": MODEL_PART,
+                    "mode": choices("protrusion", "cut"),
+                    "radius_mm": POSITIVE,
+                    "end_radius_mm": POSITIVE,
+                    "pitch_mm": POSITIVE,
+                    "length_mm": POSITIVE,
+                    "z_start_mm": NUMBER,
+                    "start_angle_deg": NUMBER,
+                    "right_handed": BOOLEAN,
+                    "section": SECTION,
+                    "section_orientation": choices("constant_axial", "normal_to_trajectory"),
+                    "axis_ref": AXIS_REF,
+                    "axis_origin_mm": POINT3,
+                    "axis_direction": POINT3,
+                    "reverse_axis": BOOLEAN,
+                    "pivot_ref": DIRECTION_REF,
+                    "csys_name": DATUM_NAME,
+                    "csys_id": ENTITY_ID,
+                    "parametric": BOOLEAN,
+                    "pitch_param": DATUM_NAME,
+                    "body_id": ENTITY_ID,
+                    "new_body": BOOLEAN,
+                    "curve_name": NAME,
+                    "name": NAME,
+                },
+                required=("model", "mode", "radius_mm", "pitch_mm", "length_mm", "section"),
+                writes=True,
+            )
+        )
+    return {entry.tool.name: entry for entry in entries}

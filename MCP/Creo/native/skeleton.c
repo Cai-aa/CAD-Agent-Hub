@@ -118,7 +118,7 @@ int wmain(int argc, wchar_t **argv)
     int json_mode = modeling_json_command(argc, argv);
 
     if (argc == 2 && wcscmp(argv[1], L"protocol") == 0) {
-        puts("{\"ok\":true,\"protocol\":3}");
+        puts("{\"ok\":true,\"protocol\":4}");
         return 0;
     }
     if (!json_mode &&

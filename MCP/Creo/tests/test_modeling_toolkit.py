@@ -62,12 +62,18 @@ class ModelingSchemaAndGatingTests(unittest.TestCase):
                 "creo_native_part_save",
             ):
                 self.assertIn(expected, enabled)
+            self.assertNotIn("creo_helical_sweep_feature", enabled)
+
+            v4_runner = _make_fake_runner(tmp, 4)
+            enabled_v4 = modeling_toolkit.tools(v4_runner)
+            self.assertEqual(len(enabled_v4), 12)
+            self.assertIn("creo_helical_sweep_feature", enabled_v4)
 
     def test_all_modeling_schemas_are_strict_draft_2020_12_without_tuple_items(self):
         with tempfile.TemporaryDirectory() as tmp:
-            runner = _make_fake_runner(tmp, 3)
+            runner = _make_fake_runner(tmp, 4)
             tool_map = modeling_toolkit.tools(runner)
-            self.assertEqual(len(tool_map), 11)
+            self.assertEqual(len(tool_map), 12)
             for name, entry in tool_map.items():
                 schema_obj = entry.tool.inputSchema
                 Draft202012Validator.check_schema(schema_obj)
@@ -414,6 +420,92 @@ class ModelingToolkitExecutionTests(unittest.TestCase):
         self.assertTrue(acut["verified"])
         self.assertEqual(acut["delta_volume_mm3"], -1000.0)
         self.assertEqual(acut["explicit_component_count"], 2)
+
+    @patch("creo_mcp.skeleton_tools.subprocess.run")
+    def test_helical_sweep_protocol_v4_execution_and_validation(self, run):
+        v4_runner = _make_fake_runner(self.tmp.name, 4)
+        v4_tools = modeling_toolkit.tools(v4_runner)
+        tool = v4_tools["creo_helical_sweep_feature"]
+
+        # Reject conflicting axis specs and cut + new_body
+        with self.assertRaises(CreosonError):
+            tool.execute(self.client, {
+                "model": "screw.prt",
+                "mode": "cut",
+                "radius_mm": 3.0,
+                "pitch_mm": 1.1,
+                "length_mm": 8.0,
+                "axis_ref": {"axis_name": "A_1"},
+                "axis_direction": [0.0, 0.0, 1.0],
+                "section": {"kind": "polygon", "points_mm": [[-0.1, -0.3], [0.4, 0.0], [-0.1, 0.3]]},
+            })
+        with self.assertRaises(CreosonError):
+            tool.execute(self.client, {
+                "model": "screw.prt",
+                "mode": "cut",
+                "new_body": True,
+                "radius_mm": 3.0,
+                "pitch_mm": 1.1,
+                "length_mm": 8.0,
+                "section": {"kind": "polygon", "points_mm": [[-0.1, -0.3], [0.4, 0.0], [-0.1, 0.3]]},
+            })
+
+        run.return_value.stdout = json.dumps({
+            "ok": True,
+            "model": "screw.prt",
+            "feature_id": 32,
+            "feature_name": "M6_THREAD",
+            "feature_status": "ACTIVE",
+            "volume_before_mm3": 339.292,
+            "volume_after_mm3": 327.190,
+            "delta_volume_mm3": -12.102,
+            "mode": "cut",
+            "trajectory_feature_id": 30,
+            "trajectory_curve_id": 31,
+            "radius_mm": 3.0,
+            "end_radius_mm": 3.0,
+            "pitch_mm": 1.1,
+            "length_mm": 8.0,
+            "turns": 8.0 / 1.1,
+            "right_handed": True,
+            "axis_origin_mm": [0.0, 0.0, 0.0],
+            "axis_direction": [0.0, 0.0, 1.0],
+            "section_orientation": "constant_axial",
+            "parametric": True,
+            "parameters": {
+                "pitch_param": "THREAD_PITCH",
+                "length_param": "THREAD_LEN",
+                "radius_param": "THREAD_R0",
+                "z_start_param": "THREAD_Z0",
+            },
+            "section_frame": {
+                "origin_mm": [3.0, 0.0, 1.5],
+                "x_axis": [-1.0, 0.0, 0.0],
+                "y_axis": [0.0, 0.0, 1.0],
+                "normal": [0.0, 1.0, 0.0],
+            },
+        }).encode("utf-8")
+
+        res = tool.execute(self.client, {
+            "model": "screw.prt",
+            "mode": "cut",
+            "axis_ref": {"axis_name": "A_1"},
+            "radius_mm": 3.0,
+            "pitch_mm": 1.1,
+            "length_mm": 8.0,
+            "z_start_mm": 1.5,
+            "pitch_param": "THREAD_PITCH",
+            "section": {"kind": "polygon", "points_mm": [[-0.1, -0.3], [0.4, 0.0], [-0.1, 0.3]]},
+            "name": "M6_THREAD",
+        })
+        sent = json.loads(run.call_args.kwargs["input"].decode("utf-8"))
+        self.assertEqual(sent["op"], "helical_sweep_feature")
+        self.assertEqual(sent["pitch_mm"], 1.1)
+        self.assertTrue(res["verified"])
+        self.assertEqual(res["feature_id"], 32)
+        self.assertEqual(res["trajectory_feature_id"], 30)
+        self.assertEqual(res["parameters"]["pitch_param"], "THREAD_PITCH")
+        self.assertAlmostEqual(res["delta_volume_mm3"], -12.102, places=3)
 
 
 if __name__ == "__main__":

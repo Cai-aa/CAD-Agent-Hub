@@ -20,6 +20,8 @@
 #include <ProCsys.h>
 #include <ProCsysdata.h>
 #include <ProCurvedata.h>
+#include <ProDirection.h>
+#include <ProDtmCrv.h>
 #include <ProDtmPln.h>
 #include <ProEdge.h>
 #include <ProElemId.h>
@@ -37,6 +39,7 @@
 #include <ProMdl.h>
 #include <ProMdlUnits.h>
 #include <ProModelitem.h>
+#include <ProParameter.h>
 #include <ProPattern.h>
 #include <ProReference.h>
 #include <ProRevolve.h>
@@ -50,6 +53,7 @@
 #include <ProStdSection.h>
 #include <ProSurface.h>
 #include <ProSurfacedata.h>
+#include <ProSweep.h>
 #include <ProWindows.h>
 
 #include "geometry.h"
@@ -615,6 +619,23 @@ static ProError elem_get_by_path2(ProElement root, ProElemId id1, ProElemId id2,
     items[1].path_item.elem_id = (int)id2;
     ProError st = ProElempathAlloc(&path);
     if (st == PRO_TK_NO_ERROR) st = ProElempathDataSet(path, items, 2);
+    if (st == PRO_TK_NO_ERROR) st = ProElemtreeElementGet(root, path, out);
+    if (path) ProElempathFree(&path);
+    return st;
+}
+
+static ProError elem_get_by_path3(ProElement root, ProElemId id1, ProElemId id2, ProElemId id3, ProElement *out)
+{
+    ProElempath path = NULL;
+    ProElempathItem items[3];
+    items[0].type = PRO_ELEM_PATH_ITEM_TYPE_ID;
+    items[0].path_item.elem_id = (int)id1;
+    items[1].type = PRO_ELEM_PATH_ITEM_TYPE_ID;
+    items[1].path_item.elem_id = (int)id2;
+    items[2].type = PRO_ELEM_PATH_ITEM_TYPE_ID;
+    items[2].path_item.elem_id = (int)id3;
+    ProError st = ProElempathAlloc(&path);
+    if (st == PRO_TK_NO_ERROR) st = ProElempathDataSet(path, items, 3);
     if (st == PRO_TK_NO_ERROR) st = ProElemtreeElementGet(root, path, out);
     if (path) ProElempathFree(&path);
     return st;
@@ -4843,6 +4864,888 @@ static void op_assembly_create(const jval_t *req)
 }
 
 /* ========================================================================= */
+/*                    P2 OP 11: helical_sweep_feature                        */
+/* ========================================================================= */
+
+typedef struct {
+    ProSolid solid;
+    const char *target_name;
+    int found;
+    ProModelitem item;
+} find_csys_by_name_ctx_t;
+
+static ProError find_csys_by_name_visit(ProCsys csys, ProError status, ProAppData app_data)
+{
+    (void)status;
+    find_csys_by_name_ctx_t *ctx = (find_csys_by_name_ctx_t *)app_data;
+    int cid = -1;
+    if (ProCsysIdGet(csys, &cid) != PRO_TK_NO_ERROR)
+        return PRO_TK_NO_ERROR;
+    ProModelitem item;
+    if (ProModelitemInit((ProMdl)ctx->solid, cid, PRO_CSYS, &item) != PRO_TK_NO_ERROR)
+        return PRO_TK_NO_ERROR;
+    if (!ctx->target_name || !*ctx->target_name) {
+        ctx->item = item;
+        ctx->found = 1;
+        return PRO_TK_E_FOUND;
+    }
+    ProName wname = {0};
+    char utf8[PRO_NAME_SIZE * 4] = {0};
+    if (ProModelitemNameGet(&item, wname) == PRO_TK_NO_ERROR) {
+        wide_to_utf8(wname, utf8, sizeof(utf8));
+        if (_stricmp(utf8, ctx->target_name) == 0) {
+            ctx->item = item;
+            ctx->found = 1;
+            return PRO_TK_E_FOUND;
+        }
+    }
+    return PRO_TK_NO_ERROR;
+}
+
+typedef struct {
+    ProSolid solid;
+    double target_dir[3];
+    int found;
+    ProModelitem item;
+} find_plane_by_normal_ctx_t;
+
+static ProError find_plane_by_normal_visit(ProFeature *feat, ProError status, ProAppData app_data)
+{
+    (void)status;
+    find_plane_by_normal_ctx_t *ctx = (find_plane_by_normal_ctx_t *)app_data;
+    ProFeattype ftype = PRO_FEAT_FIRST_FEAT;
+    if (ProFeatureTypeGet(feat, &ftype) != PRO_TK_NO_ERROR || ftype != PRO_FEAT_DATUM)
+        return PRO_TK_NO_ERROR;
+    ProFeatStatus fst = PRO_FEAT_INVALID;
+    if (ProFeatureStatusGet(feat, &fst) != PRO_TK_NO_ERROR || fst != PRO_FEAT_ACTIVE)
+        return PRO_TK_NO_ERROR;
+    ProModelitem sitem;
+    if (!get_feature_first_geom(feat, PRO_SURFACE, &sitem))
+        return PRO_TK_NO_ERROR;
+    double o[3], e1[3], e2[3], n[3];
+    if (!get_plane_frame(ctx->solid, &sitem, o, e1, e2, n))
+        return PRO_TK_NO_ERROR;
+    double dot = fabs(n[0] * ctx->target_dir[0] + n[1] * ctx->target_dir[1] + n[2] * ctx->target_dir[2]);
+    if (dot > 0.999) {
+        ctx->item = sitem;
+        ctx->found = 1;
+        return PRO_TK_E_FOUND;
+    }
+    return PRO_TK_NO_ERROR;
+}
+
+static ProError upsert_model_real_param(ProSolid solid, const wchar_t *wname, double value)
+{
+    ProModelitem owner;
+    ProError st = ProMdlToModelitem((ProMdl)solid, &owner);
+    if (st != PRO_TK_NO_ERROR)
+        return st;
+    ProParamvalue pv;
+    memset(&pv, 0, sizeof(pv));
+    pv.type = PRO_PARAM_DOUBLE;
+    pv.value.d_val = value;
+    ProParameter param;
+    memset(&param, 0, sizeof(param));
+    if (ProParameterInit(&owner, (wchar_t *)wname, &param) == PRO_TK_NO_ERROR) {
+        return ProParameterValueWithUnitsSet(&param, &pv, NULL);
+    }
+    return ProParameterWithUnitsCreate(&owner, (wchar_t *)wname, &pv, NULL, &param);
+}
+
+static int model_param_exists(ProSolid solid, const wchar_t *wname)
+{
+    ProModelitem owner;
+    if (ProMdlToModelitem((ProMdl)solid, &owner) != PRO_TK_NO_ERROR)
+        return 0;
+    ProParameter param;
+    memset(&param, 0, sizeof(param));
+    return ProParameterInit(&owner, (wchar_t *)wname, &param) == PRO_TK_NO_ERROR;
+}
+
+static void sanitize_param_prefix(const char *src, char *dst, size_t cap)
+{
+    size_t j = 0;
+    if (src) {
+        for (size_t i = 0; src[i] && j + 1 < cap; ++i) {
+            unsigned char c = (unsigned char)src[i];
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+                if (j == 0 && (c >= '0' && c <= '9'))
+                    dst[j++] = 'H';
+                if (j + 1 < cap)
+                    dst[j++] = (char)toupper(c);
+            } else if (c == '-' && j > 0 && dst[j - 1] != '_') {
+                dst[j++] = '_';
+            }
+        }
+    }
+    while (j > 0 && dst[j - 1] == '_')
+        --j;
+    if (j == 0) {
+        strncpy_s(dst, cap, "HELIX", _TRUNCATE);
+    } else {
+        dst[j] = '\0';
+    }
+}
+
+static ProError build_single_curve_collection(const ProModelitem *curve_item, ProCollection *coll_out)
+{
+    *coll_out = NULL;
+    ProCollection coll = NULL;
+    ProCrvcollinstr instr = NULL;
+    ProSelection sel = NULL;
+    ProReference ref = NULL;
+
+    ProError st = ProCrvcollectionAlloc(&coll);
+    if (st == PRO_TK_NO_ERROR) st = ProCrvcollinstrAlloc(PRO_CURVCOLL_ADD_ONE_INSTR, &instr);
+    if (st == PRO_TK_NO_ERROR) st = ProSelectionAlloc(NULL, (ProModelitem *)curve_item, &sel);
+    if (st == PRO_TK_NO_ERROR) st = ProSelectionToReference(sel, &ref);
+    if (st == PRO_TK_NO_ERROR) st = ProCrvcollinstrReferenceAdd(instr, ref);
+    if (st == PRO_TK_NO_ERROR) st = ProCrvcollectionInstructionAdd(coll, instr);
+
+    if (ref) ProReferenceFree(ref);
+    if (sel) ProSelectionFree(&sel);
+    if (instr) ProCrvcollinstrFree(instr);
+    if (st != PRO_TK_NO_ERROR && coll) {
+        ProCollectionFree(&coll);
+        coll = NULL;
+    }
+    *coll_out = coll;
+    return st;
+}
+
+static void op_helical_sweep_feature(const jval_t *req)
+{
+    ProSolid solid = NULL;
+    ProMdlType mtype = PRO_MDL_PART;
+    ProError st = resolve_solid(req, &solid, &mtype, 1);
+    if (st != PRO_TK_NO_ERROR) {
+        emit_error("model", st, 0, "Target part is not loaded in the attached Creo session.");
+        return;
+    }
+
+    const char *mode_str = NULL;
+    if (!jobj_get_string(req, "mode", &mode_str) ||
+        (strcmp(mode_str, "protrusion") != 0 && strcmp(mode_str, "cut") != 0)) {
+        emit_error("input", PRO_TK_BAD_INPUTS, 0, "helical_sweep_feature requires mode = 'protrusion' or 'cut'.");
+        return;
+    }
+    int is_cut = (strcmp(mode_str, "cut") == 0);
+
+    double radius_mm = 0.0, pitch_mm = 0.0, length_mm = 0.0;
+    if (!jobj_get_double(req, "radius_mm", &radius_mm) || radius_mm <= 1e-6) {
+        emit_error("input", PRO_TK_BAD_INPUTS, 0, "helical_sweep_feature requires radius_mm > 0.");
+        return;
+    }
+    if (!jobj_get_double(req, "pitch_mm", &pitch_mm) || pitch_mm <= 1e-6) {
+        emit_error("input", PRO_TK_BAD_INPUTS, 0, "helical_sweep_feature requires pitch_mm > 0.");
+        return;
+    }
+    if (!jobj_get_double(req, "length_mm", &length_mm) || length_mm <= 1e-6) {
+        emit_error("input", PRO_TK_BAD_INPUTS, 0, "helical_sweep_feature requires length_mm > 0.");
+        return;
+    }
+
+    double end_radius_mm = radius_mm;
+    if (jobj_get_double(req, "end_radius_mm", &end_radius_mm)) {
+        if (end_radius_mm <= 1e-6) {
+            emit_error("input", PRO_TK_BAD_INPUTS, 0, "end_radius_mm must be positive.");
+            return;
+        }
+    }
+    double z_start_mm = 0.0;
+    jobj_get_double(req, "z_start_mm", &z_start_mm);
+    double start_angle_deg = 0.0;
+    jobj_get_double(req, "start_angle_deg", &start_angle_deg);
+
+    int right_handed = 1;
+    jobj_get_bool(req, "right_handed", &right_handed);
+    int parametric = 1;
+    jobj_get_bool(req, "parametric", &parametric);
+    int new_body = 0;
+    jobj_get_bool(req, "new_body", &new_body);
+    int body_id = -1;
+    int has_body_id = jobj_get_int(req, "body_id", &body_id) && body_id >= 0;
+
+    const char *orient_str = "constant_axial";
+    jobj_get_string(req, "section_orientation", &orient_str);
+    int use_pivot = 1;
+    if (strcmp(orient_str, "constant_axial") == 0) {
+        use_pivot = 1;
+    } else if (strcmp(orient_str, "normal_to_trajectory") == 0) {
+        use_pivot = 0;
+    } else {
+        emit_error("input", PRO_TK_BAD_INPUTS, 0,
+                   "section_orientation must be 'constant_axial' or 'normal_to_trajectory'.");
+        return;
+    }
+
+    const char *feat_name_utf8 = NULL;
+    wchar_t feat_name_w[PRO_NAME_SIZE] = {0};
+    int has_name = 0;
+    if (jobj_get_string(req, "name", &feat_name_utf8)) {
+        if (!valid_feature_name_utf8(feat_name_utf8, feat_name_w, PRO_NAME_SIZE)) {
+            emit_error("input", PRO_TK_BAD_INPUTS, 0, "Invalid sweep feature name.");
+            return;
+        }
+        has_name = 1;
+    }
+
+    const char *curve_name_utf8 = NULL;
+    wchar_t curve_name_w[PRO_NAME_SIZE] = {0};
+    int has_curve_name = 0;
+    if (jobj_get_string(req, "curve_name", &curve_name_utf8)) {
+        if (!valid_feature_name_utf8(curve_name_utf8, curve_name_w, PRO_NAME_SIZE)) {
+            emit_error("input", PRO_TK_BAD_INPUTS, 0, "Invalid curve_name.");
+            return;
+        }
+        has_curve_name = 1;
+    }
+
+    double len_to_mm = 1.0;
+    get_length_unit_to_mm((ProMdl)solid, &len_to_mm, NULL, 0);
+    double inv = (len_to_mm > 1e-12) ? (1.0 / len_to_mm) : 1.0;
+
+    parsed_section_t sec_spec;
+    const char *sec_err = "Invalid section.";
+    if (!parse_section_spec(jobj_get(req, "section"), len_to_mm, &sec_spec, &sec_err)) {
+        emit_error("input", PRO_TK_BAD_INPUTS, 0, sec_err);
+        return;
+    }
+
+    ProSectionShape pre_shape = PRO_SECSHAPE_EMPTY;
+    char sec_diag[768] = {0};
+    st = prevalidate_section_2d(&sec_spec, &pre_shape, sec_diag, sizeof(sec_diag));
+    if (st != PRO_TK_NO_ERROR) {
+        emit_error("section", st, 0, sec_diag[0] ? sec_diag : "2D section failed closure/solve validation.");
+        return;
+    }
+
+    /* Resolve reference CSYS (whose +Z is the helix axis) */
+    ProModelitem csys_item;
+    memset(&csys_item, 0, sizeof(csys_item));
+    int csys_id = -1;
+    const char *csys_name = NULL;
+    if (jobj_get_int(req, "csys_id", &csys_id) && csys_id >= 0) {
+        st = ProModelitemInit((ProMdl)solid, csys_id, PRO_CSYS, &csys_item);
+        if (st != PRO_TK_NO_ERROR) {
+            emit_error("reference", st, 0, "Could not resolve csys_id.");
+            return;
+        }
+    } else {
+        jobj_get_string(req, "csys_name", &csys_name);
+        find_csys_by_name_ctx_t cctx;
+        memset(&cctx, 0, sizeof(cctx));
+        cctx.solid = solid;
+        cctx.target_name = csys_name;
+        ProSolidCsysVisit(solid, find_csys_by_name_visit, NULL, &cctx);
+        if (!cctx.found) {
+            emit_error("reference", PRO_TK_E_NOT_FOUND, 0,
+                       csys_name ? "Could not resolve csys_name in part."
+                                 : "Part has no datum coordinate system (CSYS) for helical trajectory.");
+            return;
+        }
+        csys_item = cctx.item;
+    }
+
+    double csys_origin[3] = {0.0, 0.0, 0.0};
+    double csys_x[3] = {1.0, 0.0, 0.0};
+    double csys_y[3] = {0.0, 1.0, 0.0};
+    double csys_z[3] = {0.0, 0.0, 1.0};
+    {
+        ProCsys csys_h = NULL;
+        ProGeomitemdata *gdata = NULL;
+        if (ProCsysInit((ProMdl)solid, csys_item.id, &csys_h) == PRO_TK_NO_ERROR &&
+            ProCsysDataGet(csys_h, &gdata) == PRO_TK_NO_ERROR && gdata) {
+            ProCsysdata *cdata = PRO_CSYS_DATA(gdata);
+            if (cdata) {
+                memcpy(csys_origin, cdata->origin, sizeof(csys_origin));
+                memcpy(csys_x, cdata->x_vector, sizeof(csys_x));
+                memcpy(csys_y, cdata->y_vector, sizeof(csys_y));
+                memcpy(csys_z, cdata->z_vector, sizeof(csys_z));
+            }
+            ProGeomitemdataFree(&gdata);
+        }
+    }
+
+    /* Resolve helix axis (origin + unit direction w in part coordinates):
+     * Priority: 1) axis_ref (datum axis / cylinder feature axis), 2) axis_direction (+ optional axis_origin_mm),
+     *           3) csys Z axis. */
+    double axis_origin[3] = {csys_origin[0], csys_origin[1], csys_origin[2]};
+    double axis_w[3] = {csys_z[0], csys_z[1], csys_z[2]};
+    int has_axis_item = 0;
+    ProModelitem axis_item;
+    memset(&axis_item, 0, sizeof(axis_item));
+    const jval_t *axis_ref_val = jobj_get(req, "axis_ref");
+    const jval_t *axis_dir_val = jobj_get(req, "axis_direction");
+    const jval_t *axis_orig_val = jobj_get(req, "axis_origin_mm");
+    if (axis_ref_val && axis_ref_val->type != J_NULL) {
+        st = resolve_axis_ref(solid, axis_ref_val, &axis_item);
+        if (st != PRO_TK_NO_ERROR) {
+            emit_error("reference", st, 0, "Could not resolve axis_ref for helical_sweep_feature.");
+            return;
+        }
+        ProAxis axis_h = NULL;
+        ProGeomitemdata *adata = NULL;
+        int got_axis_geom = 0;
+        if (ProAxisInit((ProMdl)solid, axis_item.id, &axis_h) == PRO_TK_NO_ERROR &&
+            ProAxisDataGet(axis_h, &adata) == PRO_TK_NO_ERROR && adata) {
+            ProCurvedata *cdata = PRO_CURVE_DATA(adata);
+            if (cdata && cdata->line.type == PRO_ENT_LINE) {
+                double p1[3], p2[3];
+                memcpy(p1, cdata->line.end1, sizeof(p1));
+                memcpy(p2, cdata->line.end2, sizeof(p2));
+                double dx = p2[0] - p1[0], dy = p2[1] - p1[1], dz = p2[2] - p1[2];
+                double norm = sqrt(dx * dx + dy * dy + dz * dz);
+                if (norm > 1e-12) {
+                    axis_w[0] = dx / norm;
+                    axis_w[1] = dy / norm;
+                    axis_w[2] = dz / norm;
+                    /* Project csys_origin onto the axis line so z_start_mm = 0 aligns cleanly with origin plane */
+                    double to_c[3] = {
+                        csys_origin[0] - p1[0],
+                        csys_origin[1] - p1[1],
+                        csys_origin[2] - p1[2]
+                    };
+                    double proj = to_c[0] * axis_w[0] + to_c[1] * axis_w[1] + to_c[2] * axis_w[2];
+                    axis_origin[0] = p1[0] + proj * axis_w[0];
+                    axis_origin[1] = p1[1] + proj * axis_w[1];
+                    axis_origin[2] = p1[2] + proj * axis_w[2];
+                    got_axis_geom = 1;
+                }
+            }
+            ProGeomitemdataFree(&adata);
+        }
+        if (!got_axis_geom) {
+            emit_error("reference", PRO_TK_INVALID_TYPE, 0, "Resolved axis_ref did not provide a linear axis geometry.");
+            return;
+        }
+        has_axis_item = 1;
+    } else if (axis_dir_val && axis_dir_val->type != J_NULL) {
+        if (axis_dir_val->type != J_ARRAY || axis_dir_val->u.array.count != 3 ||
+            !jval_as_double(axis_dir_val->u.array.items[0], &axis_w[0]) ||
+            !jval_as_double(axis_dir_val->u.array.items[1], &axis_w[1]) ||
+            !jval_as_double(axis_dir_val->u.array.items[2], &axis_w[2])) {
+            emit_error("input", PRO_TK_BAD_INPUTS, 0, "axis_direction must be a 3-element numeric vector [dx, dy, dz].");
+            return;
+        }
+        double norm = sqrt(axis_w[0] * axis_w[0] + axis_w[1] * axis_w[1] + axis_w[2] * axis_w[2]);
+        if (norm < 1e-9) {
+            emit_error("input", PRO_TK_BAD_INPUTS, 0, "axis_direction must be nonzero.");
+            return;
+        }
+        axis_w[0] /= norm; axis_w[1] /= norm; axis_w[2] /= norm;
+    }
+
+    if (axis_orig_val && axis_orig_val->type != J_NULL) {
+        double orig_mm[3] = {0.0, 0.0, 0.0};
+        if (axis_orig_val->type != J_ARRAY || axis_orig_val->u.array.count != 3 ||
+            !jval_as_double(axis_orig_val->u.array.items[0], &orig_mm[0]) ||
+            !jval_as_double(axis_orig_val->u.array.items[1], &orig_mm[1]) ||
+            !jval_as_double(axis_orig_val->u.array.items[2], &orig_mm[2])) {
+            emit_error("input", PRO_TK_BAD_INPUTS, 0, "axis_origin_mm must be a 3-element numeric vector [x, y, z].");
+            return;
+        }
+        axis_origin[0] = orig_mm[0] * inv;
+        axis_origin[1] = orig_mm[1] * inv;
+        axis_origin[2] = orig_mm[2] * inv;
+    }
+
+    int reverse_axis = 0;
+    jobj_get_bool(req, "reverse_axis", &reverse_axis);
+    if (reverse_axis) {
+        axis_w[0] = -axis_w[0];
+        axis_w[1] = -axis_w[1];
+        axis_w[2] = -axis_w[2];
+    }
+
+    /* Build right-handed orthonormal triad (u, v, w) in part coordinates */
+    double ref_vec[3] = {1.0, 0.0, 0.0};
+    if (fabs(axis_w[0] * ref_vec[0] + axis_w[1] * ref_vec[1] + axis_w[2] * ref_vec[2]) > 0.9) {
+        ref_vec[0] = 0.0; ref_vec[1] = 1.0; ref_vec[2] = 0.0;
+    }
+    double dot_rw = ref_vec[0] * axis_w[0] + ref_vec[1] * axis_w[1] + ref_vec[2] * axis_w[2];
+    double axis_u[3] = {
+        ref_vec[0] - dot_rw * axis_w[0],
+        ref_vec[1] - dot_rw * axis_w[1],
+        ref_vec[2] - dot_rw * axis_w[2]
+    };
+    double unorm = sqrt(axis_u[0] * axis_u[0] + axis_u[1] * axis_u[1] + axis_u[2] * axis_u[2]);
+    axis_u[0] /= unorm; axis_u[1] /= unorm; axis_u[2] /= unorm;
+    double axis_v[3] = {
+        axis_w[1] * axis_u[2] - axis_w[2] * axis_u[1],
+        axis_w[2] * axis_u[0] - axis_w[0] * axis_u[2],
+        axis_w[0] * axis_u[1] - axis_w[1] * axis_u[0]
+    };
+
+    /* Transform (axis_origin - csys_origin, u, v, w) into csys_item local coordinates */
+    double d_orig[3] = {
+        axis_origin[0] - csys_origin[0],
+        axis_origin[1] - csys_origin[1],
+        axis_origin[2] - csys_origin[2]
+    };
+    double lo[3] = {
+        d_orig[0] * csys_x[0] + d_orig[1] * csys_x[1] + d_orig[2] * csys_x[2],
+        d_orig[0] * csys_y[0] + d_orig[1] * csys_y[1] + d_orig[2] * csys_y[2],
+        d_orig[0] * csys_z[0] + d_orig[1] * csys_z[1] + d_orig[2] * csys_z[2]
+    };
+    double lu[3] = {
+        axis_u[0] * csys_x[0] + axis_u[1] * csys_x[1] + axis_u[2] * csys_x[2],
+        axis_u[0] * csys_y[0] + axis_u[1] * csys_y[1] + axis_u[2] * csys_y[2],
+        axis_u[0] * csys_z[0] + axis_u[1] * csys_z[1] + axis_u[2] * csys_z[2]
+    };
+    double lv[3] = {
+        axis_v[0] * csys_x[0] + axis_v[1] * csys_x[1] + axis_v[2] * csys_x[2],
+        axis_v[0] * csys_y[0] + axis_v[1] * csys_y[1] + axis_v[2] * csys_y[2],
+        axis_v[0] * csys_z[0] + axis_v[1] * csys_z[1] + axis_v[2] * csys_z[2]
+    };
+    double lw[3] = {
+        axis_w[0] * csys_x[0] + axis_w[1] * csys_x[1] + axis_w[2] * csys_x[2],
+        axis_w[0] * csys_y[0] + axis_w[1] * csys_y[1] + axis_w[2] * csys_y[2],
+        axis_w[0] * csys_z[0] + axis_w[1] * csys_z[1] + axis_w[2] * csys_z[2]
+    };
+
+    /* Resolve pivot direction reference when section_orientation = constant_axial */
+    ProModelitem pivot_item;
+    memset(&pivot_item, 0, sizeof(pivot_item));
+    if (use_pivot) {
+        const jval_t *pivot_val = jobj_get(req, "pivot_ref");
+        if (pivot_val && pivot_val->type != J_NULL) {
+            st = resolve_direction_ref(solid, pivot_val, &pivot_item);
+            if (st != PRO_TK_NO_ERROR) {
+                emit_error("reference", st, 0, "Could not resolve pivot_ref for constant_axial orientation.");
+                return;
+            }
+        } else if (has_axis_item) {
+            pivot_item = axis_item;
+        } else {
+            find_plane_by_normal_ctx_t pctx;
+            memset(&pctx, 0, sizeof(pctx));
+            pctx.solid = solid;
+            memcpy(pctx.target_dir, axis_w, sizeof(axis_w));
+            ProSolidFeatVisit(solid, find_plane_by_normal_visit, NULL, &pctx);
+            if (!pctx.found) {
+                emit_error("reference", PRO_TK_E_NOT_FOUND, 0,
+                           "Could not auto-find a datum plane perpendicular to the helix axis; supply pivot_ref, axis_ref, or use section_orientation = 'normal_to_trajectory'.");
+                return;
+            }
+            pivot_item = pctx.item;
+        }
+    }
+
+    double vol_before = 0.0;
+    st = read_solid_volume_mm3(solid, len_to_mm, &vol_before, NULL, NULL);
+    if (st != PRO_TK_NO_ERROR) {
+        emit_error("preflight", st, 0, "Could not read solid volume before helical sweep.");
+        return;
+    }
+
+    /* Create or update driving native Creo parameters when parametric = true */
+    int is_tapered = (fabs(end_radius_mm - radius_mm) > 1e-6);
+    int has_z0 = (fabs(z_start_mm) > 1e-6);
+    char pitch_param_a[PRO_NAME_SIZE] = {0};
+    char len_param_a[PRO_NAME_SIZE] = {0};
+    char r0_param_a[PRO_NAME_SIZE] = {0};
+    char r1_param_a[PRO_NAME_SIZE] = {0};
+    char z0_param_a[PRO_NAME_SIZE] = {0};
+
+    if (parametric) {
+        const char *explicit_pitch = NULL;
+        char prefix[24] = {0};
+        if (jobj_get_string(req, "pitch_param", &explicit_pitch) && *explicit_pitch) {
+            sanitize_param_prefix(explicit_pitch, pitch_param_a, sizeof(pitch_param_a));
+            size_t plen = strlen(pitch_param_a);
+            if (plen > 6 && strcmp(pitch_param_a + plen - 6, "_PITCH") == 0) {
+                size_t base_len = plen - 6;
+                if (base_len >= sizeof(prefix)) base_len = sizeof(prefix) - 1;
+                memcpy(prefix, pitch_param_a, base_len);
+                prefix[base_len] = '\0';
+            } else {
+                sanitize_param_prefix(has_name ? feat_name_utf8 : pitch_param_a, prefix, sizeof(prefix));
+            }
+        } else if (has_name) {
+            sanitize_param_prefix(feat_name_utf8, prefix, 20);
+            _snprintf_s(pitch_param_a, sizeof(pitch_param_a), _TRUNCATE, "%s_PITCH", prefix);
+        } else {
+            for (int idx = 1; idx <= 99; ++idx) {
+                _snprintf_s(prefix, sizeof(prefix), _TRUNCATE, "HELIX%d", idx);
+                _snprintf_s(pitch_param_a, sizeof(pitch_param_a), _TRUNCATE, "%s_PITCH", prefix);
+                wchar_t wchk[PRO_NAME_SIZE] = {0};
+                utf8_to_wide(pitch_param_a, wchk, PRO_NAME_SIZE);
+                if (!model_param_exists(solid, wchk))
+                    break;
+            }
+        }
+        _snprintf_s(len_param_a, sizeof(len_param_a), _TRUNCATE, "%.20s_LEN", prefix);
+        _snprintf_s(r0_param_a, sizeof(r0_param_a), _TRUNCATE, "%.20s_R0", prefix);
+        if (is_tapered)
+            _snprintf_s(r1_param_a, sizeof(r1_param_a), _TRUNCATE, "%.20s_R1", prefix);
+        if (has_z0)
+            _snprintf_s(z0_param_a, sizeof(z0_param_a), _TRUNCATE, "%.20s_Z0", prefix);
+
+        wchar_t wp[PRO_NAME_SIZE] = {0};
+        utf8_to_wide(pitch_param_a, wp, PRO_NAME_SIZE);
+        st = upsert_model_real_param(solid, wp, pitch_mm * inv);
+        if (st == PRO_TK_NO_ERROR) {
+            utf8_to_wide(len_param_a, wp, PRO_NAME_SIZE);
+            st = upsert_model_real_param(solid, wp, length_mm * inv);
+        }
+        if (st == PRO_TK_NO_ERROR) {
+            utf8_to_wide(r0_param_a, wp, PRO_NAME_SIZE);
+            st = upsert_model_real_param(solid, wp, radius_mm * inv);
+        }
+        if (st == PRO_TK_NO_ERROR && is_tapered) {
+            utf8_to_wide(r1_param_a, wp, PRO_NAME_SIZE);
+            st = upsert_model_real_param(solid, wp, end_radius_mm * inv);
+        }
+        if (st == PRO_TK_NO_ERROR && has_z0) {
+            utf8_to_wide(z0_param_a, wp, PRO_NAME_SIZE);
+            st = upsert_model_real_param(solid, wp, z_start_mm * inv);
+        }
+        if (st != PRO_TK_NO_ERROR) {
+            emit_error("helical_sweep_param", st, 0, "Failed to create or update parametric helix parameters.");
+            return;
+        }
+    }
+
+    /* Step 1: Create native Cartesian Equation Helical Datum Curve relative to csys_item
+     * so ANY helix axis (X, Y, Z, datum axis, or tilted 3D axis) works regardless of CSYS orientation. */
+    char eq_utf8[2048] = {0};
+    const char *sign_op = right_handed ? "+" : "-";
+    char rad_expr[192] = {0};
+    char ang_expr[192] = {0};
+    char ax_expr[192] = {0};
+    if (parametric) {
+        if (is_tapered) {
+            _snprintf_s(rad_expr, sizeof(rad_expr), _TRUNCATE, "(%s + t * (%s - %s))", r0_param_a, r1_param_a, r0_param_a);
+        } else {
+            _snprintf_s(rad_expr, sizeof(rad_expr), _TRUNCATE, "%s", r0_param_a);
+        }
+        _snprintf_s(ang_expr, sizeof(ang_expr), _TRUNCATE, "(%.6f %s t * 360 * (%s / %s))",
+                    start_angle_deg, sign_op, len_param_a, pitch_param_a);
+        if (has_z0) {
+            _snprintf_s(ax_expr, sizeof(ax_expr), _TRUNCATE, "(%s + t * %s)", z0_param_a, len_param_a);
+        } else {
+            _snprintf_s(ax_expr, sizeof(ax_expr), _TRUNCATE, "(t * %s)", len_param_a);
+        }
+    } else {
+        double r0_u = radius_mm * inv;
+        double r1_u = end_radius_mm * inv;
+        double z0_u = z_start_mm * inv;
+        double len_u = length_mm * inv;
+        double turns = length_mm / pitch_mm;
+        if (is_tapered) {
+            _snprintf_s(rad_expr, sizeof(rad_expr), _TRUNCATE, "(%.8f + t * (%.8f))", r0_u, r1_u - r0_u);
+        } else {
+            _snprintf_s(rad_expr, sizeof(rad_expr), _TRUNCATE, "%.8f", r0_u);
+        }
+        _snprintf_s(ang_expr, sizeof(ang_expr), _TRUNCATE, "(%.6f %s t * %.8f)",
+                    start_angle_deg, sign_op, 360.0 * turns);
+        if (has_z0) {
+            _snprintf_s(ax_expr, sizeof(ax_expr), _TRUNCATE, "(%.8f + t * %.8f)", z0_u, len_u);
+        } else {
+            _snprintf_s(ax_expr, sizeof(ax_expr), _TRUNCATE, "(t * %.8f)", len_u);
+        }
+    }
+    _snprintf_s(
+        eq_utf8,
+        sizeof(eq_utf8),
+        _TRUNCATE,
+        "ang = %s\n"
+        "rad = %s\n"
+        "ax = %s\n"
+        "x = %.8f + rad * (%.8f * cos(ang) + %.8f * sin(ang)) + %.8f * ax\n"
+        "y = %.8f + rad * (%.8f * cos(ang) + %.8f * sin(ang)) + %.8f * ax\n"
+        "z = %.8f + rad * (%.8f * cos(ang) + %.8f * sin(ang)) + %.8f * ax",
+        ang_expr,
+        rad_expr,
+        ax_expr,
+        lo[0], lu[0], lv[0], lw[0],
+        lo[1], lu[1], lv[1], lw[1],
+        lo[2], lu[2], lv[2], lw[2]
+    );
+
+    wchar_t eq_w[2048] = {0};
+    if (!utf8_to_wide(eq_utf8, eq_w, sizeof(eq_w) / sizeof(eq_w[0]))) {
+        emit_error("input", PRO_TK_BAD_INPUTS, 0, "Failed to encode helix equation string.");
+        return;
+    }
+
+    ProElement crv_tree = NULL;
+    st = ProElementAlloc(PRO_E_FEATURE_TREE, &crv_tree);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(crv_tree, PRO_E_FEATURE_TYPE, PRO_FEAT_CURVE);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(crv_tree, PRO_E_CURVE_TYPE, PRO_CURVE_TYPE_FROM_EQUATION);
+    if (st == PRO_TK_NO_ERROR && has_curve_name) st = elem_add_wstr(crv_tree, PRO_E_STD_FEATURE_NAME, curve_name_w);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_item_ref(crv_tree, PRO_E_CRV_FR_EQ_REF_CSYS, &csys_item);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(crv_tree, PRO_E_CRV_FR_EQ_CSYS_TYPE, PRO_CRV_FR_EQ_CSYS_TYPE_CARTESIAN);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_double(crv_tree, PRO_E_CRV_FR_EQ_PARAM_MIN, 0.0);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_double(crv_tree, PRO_E_CRV_FR_EQ_PARAM_MAX, 1.0);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_wstr(crv_tree, PRO_E_CRV_ENTER_EQUATION, eq_w);
+
+    ProFeature crv_feat;
+    memset(&crv_feat, 0, sizeof(crv_feat));
+    ProErrorlist errors = {0};
+    if (st == PRO_TK_NO_ERROR) {
+        st = create_feature_with_opts(solid, crv_tree, PRO_FEAT_CR_NO_OPTS, &crv_feat, &errors);
+    }
+    if (crv_tree) ProElementFree(&crv_tree);
+
+    if (st != PRO_TK_NO_ERROR) {
+        emit_error_ex("helical_sweep_curve", st, 0, "Failed to create helical datum curve from equation.", &errors, -1, NULL, 0);
+        return;
+    }
+
+    ProModelitem curve_item;
+    memset(&curve_item, 0, sizeof(curve_item));
+    if (!get_feature_first_geom(&crv_feat, PRO_CURVE, &curve_item)) {
+        delete_feature_silent(solid, crv_feat.id);
+        emit_error("helical_sweep_curve", PRO_TK_E_NOT_FOUND, 0, "Created helical curve feature has no PRO_CURVE geometry.");
+        return;
+    }
+
+    /* Step 2: Initialize incomplete Sweep feature along the helical trajectory */
+    ProCollection crv_coll = NULL;
+    st = build_single_curve_collection(&curve_item, &crv_coll);
+    if (st != PRO_TK_NO_ERROR) {
+        delete_feature_silent(solid, crv_feat.id);
+        emit_error("helical_sweep_init", st, 0, "Failed to build curve collection for helical sweep trajectory.");
+        return;
+    }
+
+    ProElement init_tree = NULL, frame_comp = NULL, opt_traj_arr = NULL, opt_traj = NULL,
+               sec_sel = NULL, crv_elem = NULL, frame_setup = NULL, pivot_holder = NULL,
+               dir_comp = NULL, prof_comp = NULL, swp_sec = NULL;
+    st = ProElementAlloc(PRO_E_FEATURE_TREE, &init_tree);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(init_tree, PRO_E_FEATURE_TYPE, PRO_FEAT_PROTRUSION);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(init_tree, PRO_E_FEATURE_FORM, PRO_SWEEP);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(init_tree, PRO_E_SWEEP_TYPE, PRO_SWEEP_TYPE_MULTI_TRAJ);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(init_tree, PRO_E_EXT_SURF_CUT_SOLID_TYPE, PRO_SWEEP_FEAT_TYPE_SOLID);
+    if (st == PRO_TK_NO_ERROR) {
+        st = elem_add_int(init_tree, PRO_E_REMOVE_MATERIAL,
+                          is_cut ? PRO_SWEEP_MATERIAL_REMOVE : PRO_SWEEP_MATERIAL_ADD);
+    }
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(init_tree, PRO_E_FEAT_FORM_IS_THIN, PRO_SWEEP_FEAT_FORM_NO_THIN);
+    if (st == PRO_TK_NO_ERROR && has_name) st = elem_add_wstr(init_tree, PRO_E_STD_FEATURE_NAME, feat_name_w);
+
+    if (st == PRO_TK_NO_ERROR) st = elem_add_compound(init_tree, PRO_E_SWEEP_FRAME_COMP, &frame_comp);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_compound(frame_comp, PRO_E_FRM_OPT_TRAJ, &opt_traj_arr);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_compound(opt_traj_arr, PRO_E_OPT_TRAJ, &opt_traj);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(opt_traj, PRO_E_STD_SEC_METHOD, PRO_SEC_SELECT);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_compound(opt_traj, PRO_E_STD_SEC_SELECT, &sec_sel);
+    if (st == PRO_TK_NO_ERROR) {
+        st = ProElementAlloc(PRO_E_STD_CURVE_COLLECTION_APPL, &crv_elem);
+        if (st == PRO_TK_NO_ERROR) st = ProElementCollectionSet(crv_elem, crv_coll);
+        if (st == PRO_TK_NO_ERROR) st = ProElemtreeElementAdd(sec_sel, NULL, crv_elem);
+        if (st != PRO_TK_NO_ERROR && crv_elem) ProElementFree(&crv_elem);
+    }
+
+    if (st == PRO_TK_NO_ERROR) st = elem_add_compound(frame_comp, PRO_E_FRAME_SETUP, &frame_setup);
+    if (st == PRO_TK_NO_ERROR) {
+        if (use_pivot) {
+            st = elem_add_int(frame_setup, PRO_E_FRM_NORMAL, PRO_FRAME_PIVOT_DIR);
+            if (st == PRO_TK_NO_ERROR) st = elem_add_compound(frame_setup, PRO_E_FRM_PIVOT_DIR, &pivot_holder);
+            if (st == PRO_TK_NO_ERROR) st = elem_add_compound(pivot_holder, PRO_E_DIRECTION_COMPOUND, &dir_comp);
+            if (st == PRO_TK_NO_ERROR) st = elem_add_item_ref(dir_comp, PRO_E_DIRECTION_REFERENCE, &pivot_item);
+            if (st == PRO_TK_NO_ERROR) st = elem_add_int(dir_comp, PRO_E_DIRECTION_FLIP, PRO_DIRECTION_FLIP_ALONG);
+            if (st == PRO_TK_NO_ERROR) st = elem_add_int(frame_setup, PRO_E_FRM_ORIENT, PRO_FRAME_CONSTANT);
+        } else {
+            st = elem_add_int(frame_setup, PRO_E_FRM_NORMAL, PRO_FRAME_NORM_ORIGIN);
+            if (st == PRO_TK_NO_ERROR) st = elem_add_int(frame_setup, PRO_E_FRM_ORIENT, PRO_FRAME_MIN);
+            if (st == PRO_TK_NO_ERROR) st = elem_add_int(frame_setup, PRO_E_FRM_USER_X, PRO_FRAME_DEFAULT_START_X);
+        }
+    }
+
+    if (st == PRO_TK_NO_ERROR) st = elem_add_compound(init_tree, PRO_E_SWEEP_PROF_COMP, &prof_comp);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(prof_comp, PRO_E_SWP_SEC_TYPE, PRO_SWEEP_CONST_SECTION);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_compound(prof_comp, PRO_E_SWEEP_SECTION, &swp_sec);
+    if (st == PRO_TK_NO_ERROR) st = elem_add_int(swp_sec, PRO_E_STD_SEC_METHOD, PRO_SEC_SKETCH);
+
+    ProFeature sweep_feat;
+    memset(&sweep_feat, 0, sizeof(sweep_feat));
+    memset(&errors, 0, sizeof(errors));
+    if (st == PRO_TK_NO_ERROR) {
+        st = create_feature_with_opts(solid, init_tree, PRO_FEAT_CR_INCOMPLETE_FEAT, &sweep_feat, &errors);
+    }
+    if (init_tree) ProElementFree(&init_tree);
+    if (crv_coll) ProCollectionFree(&crv_coll);
+
+    if (st != PRO_TK_NO_ERROR) {
+        delete_feature_silent(solid, crv_feat.id);
+        emit_error_ex("helical_sweep_init", st, 0, "Failed to initialize incomplete sweep along helical curve.", &errors, -1, NULL, 0);
+        return;
+    }
+
+    /* Step 3: Extract sweep tree, populate 2D cross-section, set body & material side, redefine */
+    ProElement ext_tree = NULL;
+    st = ProFeatureElemtreeExtract(&sweep_feat, NULL, PRO_FEAT_EXTRACT_NO_OPTS, &ext_tree);
+    if (st != PRO_TK_NO_ERROR || !ext_tree) {
+        delete_feature_silent(solid, sweep_feat.id);
+        delete_feature_silent(solid, crv_feat.id);
+        emit_error("helical_sweep_extract", st, 0, "Failed to extract element tree for incomplete helical sweep.");
+        return;
+    }
+
+    ProElement sketcher_elem = NULL;
+    ProSection section = NULL;
+    int allocated_section = 0;
+    st = elem_get_by_path3(ext_tree, PRO_E_SWEEP_PROF_COMP, PRO_E_SWEEP_SECTION, PRO_E_SKETCHER, &sketcher_elem);
+    if (st == PRO_TK_NO_ERROR && sketcher_elem) {
+        ProAppData ptr = NULL;
+        if (ProElementSpecialvalueGet(sketcher_elem, NULL, &ptr) == PRO_TK_NO_ERROR && ptr) {
+            section = (ProSection)ptr;
+        }
+    }
+    if (!section) {
+        st = ProSection2DAlloc(&section);
+        if (st == PRO_TK_NO_ERROR) {
+            allocated_section = 1;
+            if (!sketcher_elem) {
+                ProElement prof_e = NULL, sec_e = NULL;
+                st = elem_get_or_add_compound(ext_tree, PRO_E_SWEEP_PROF_COMP, &prof_e);
+                if (st == PRO_TK_NO_ERROR) st = elem_get_or_add_compound(prof_e, PRO_E_SWEEP_SECTION, &sec_e);
+                if (st == PRO_TK_NO_ERROR) {
+                    st = ProElementAlloc(PRO_E_SKETCHER, &sketcher_elem);
+                    if (st == PRO_TK_NO_ERROR) st = ProElementSpecialvalueSet(sketcher_elem, (ProAppData)section);
+                    if (st == PRO_TK_NO_ERROR) st = ProElemtreeElementAdd(sec_e, NULL, sketcher_elem);
+                }
+            } else {
+                st = ProElementSpecialvalueSet(sketcher_elem, (ProAppData)section);
+            }
+        }
+    }
+
+    if (st == PRO_TK_NO_ERROR && section) {
+        st = add_entities_to_section(section, &sec_spec);
+    }
+
+    ProSectionShape solved_shape = PRO_SECSHAPE_EMPTY;
+    if (st == PRO_TK_NO_ERROR) {
+        const double origin_csys[2] = {0.0, 0.0};
+        st = solve_and_validate_closed_section(section, 0, origin_csys, &solved_shape, sec_diag, sizeof(sec_diag));
+    }
+
+    ProMatrix loc_mat;
+    int has_loc = 0;
+    if (st == PRO_TK_NO_ERROR && section && ProSectionLocationGet(section, loc_mat) == PRO_TK_NO_ERROR) {
+        has_loc = 1;
+    }
+
+    if (st == PRO_TK_NO_ERROR && is_cut) {
+        st = elem_set_or_add_int(ext_tree, PRO_E_STD_MATRLSIDE, PRO_SWEEP_MATERIAL_SIDE_TWO);
+    }
+    if (st == PRO_TK_NO_ERROR) {
+        ProElement body_elem = NULL;
+        st = elem_get_or_add_compound(ext_tree, PRO_E_BODY, &body_elem);
+        if (st == PRO_TK_NO_ERROR) {
+            elem_remove_if_present(body_elem, PRO_E_BODY_SELECT);
+            if (is_cut) {
+                if (has_body_id) {
+                    ProModelitem bitem;
+                    st = ProModelitemInit((ProMdl)solid, body_id, PRO_BODY, &bitem);
+                    if (st == PRO_TK_NO_ERROR) st = elem_set_or_add_int(body_elem, PRO_E_BODY_USE, PRO_BODY_USE_SELECTED);
+                    if (st == PRO_TK_NO_ERROR) st = elem_add_item_ref(body_elem, PRO_E_BODY_SELECT, &bitem);
+                } else {
+                    st = elem_set_or_add_int(body_elem, PRO_E_BODY_USE, PRO_BODY_USE_ALL);
+                }
+            } else if (new_body) {
+                st = elem_set_or_add_int(body_elem, PRO_E_BODY_USE, PRO_BODY_USE_NEW);
+            } else if (has_body_id) {
+                ProModelitem bitem;
+                st = ProModelitemInit((ProMdl)solid, body_id, PRO_BODY, &bitem);
+                if (st == PRO_TK_NO_ERROR) st = elem_set_or_add_int(body_elem, PRO_E_BODY_USE, PRO_BODY_USE_SELECTED);
+                if (st == PRO_TK_NO_ERROR) st = elem_add_item_ref(body_elem, PRO_E_BODY_SELECT, &bitem);
+            } else {
+                ProSolidBody def_body;
+                if (ProSolidDefaultBodyGet(solid, &def_body) == PRO_TK_NO_ERROR) {
+                    ProModelitem bitem;
+                    st = ProModelitemInit((ProMdl)solid, def_body.id, PRO_BODY, &bitem);
+                    if (st == PRO_TK_NO_ERROR) st = elem_set_or_add_int(body_elem, PRO_E_BODY_USE, PRO_BODY_USE_SELECTED);
+                    if (st == PRO_TK_NO_ERROR) st = elem_add_item_ref(body_elem, PRO_E_BODY_SELECT, &bitem);
+                } else {
+                    st = elem_set_or_add_int(body_elem, PRO_E_BODY_USE, PRO_BODY_USE_NEW);
+                }
+            }
+        }
+    }
+
+    memset(&errors, 0, sizeof(errors));
+    if (st == PRO_TK_NO_ERROR) {
+        st = redefine_feature_with_opts(&sweep_feat, ext_tree, PRO_FEAT_CR_NO_OPTS, &errors);
+    }
+
+    if (allocated_section && section) ProSectionFree(&section);
+    ProFeatureElemtreeFree(&sweep_feat, ext_tree);
+
+    if (st != PRO_TK_NO_ERROR) {
+        delete_feature_silent(solid, sweep_feat.id);
+        delete_feature_silent(solid, crv_feat.id);
+        emit_error_ex("helical_sweep_create", st, 0,
+                      sec_diag[0] ? sec_diag : "Failed to complete helical sweep feature.",
+                      &errors, sweep_feat.id, NULL, 0);
+        return;
+    }
+
+    write_receipt_t receipt;
+    if (!verify_write_receipt(solid, &sweep_feat, len_to_mm, vol_before, !is_cut, &receipt))
+        return;
+
+    char model_name[PRO_MDLNAME_SIZE * 4] = {0};
+    model_full_name_utf8((ProMdl)solid, mtype, model_name, sizeof(model_name));
+
+    jbuf_t out;
+    jb_init(&out);
+    jb_char(&out, '{');
+    int first = 1;
+    jb_key(&out, "ok", &first); jb_bool(&out, 1);
+    append_receipt_fields(&out, &first, model_name, &receipt);
+    jb_key(&out, "mode", &first); jb_str(&out, mode_str);
+    jb_key(&out, "trajectory_feature_id", &first); jb_int(&out, crv_feat.id);
+    jb_key(&out, "trajectory_curve_id", &first); jb_int(&out, curve_item.id);
+    jb_key(&out, "radius_mm", &first); jb_double(&out, radius_mm);
+    jb_key(&out, "end_radius_mm", &first); jb_double(&out, end_radius_mm);
+    jb_key(&out, "pitch_mm", &first); jb_double(&out, pitch_mm);
+    jb_key(&out, "length_mm", &first); jb_double(&out, length_mm);
+    jb_key(&out, "turns", &first); jb_double(&out, length_mm / pitch_mm);
+    jb_key(&out, "right_handed", &first); jb_bool(&out, right_handed);
+    double axis_origin_mm[3] = { axis_origin[0] * len_to_mm, axis_origin[1] * len_to_mm, axis_origin[2] * len_to_mm };
+    jb_key(&out, "axis_origin_mm", &first); jb_vec3(&out, axis_origin_mm);
+    jb_key(&out, "axis_direction", &first); jb_vec3(&out, axis_w);
+    jb_key(&out, "section_orientation", &first); jb_str(&out, orient_str);
+    jb_key(&out, "parametric", &first); jb_bool(&out, parametric);
+    if (parametric) {
+        jb_key(&out, "parameters", &first);
+        jb_char(&out, '{');
+        int pf = 1;
+        jb_key(&out, "pitch_param", &pf); jb_str(&out, pitch_param_a);
+        jb_key(&out, "length_param", &pf); jb_str(&out, len_param_a);
+        jb_key(&out, "radius_param", &pf); jb_str(&out, r0_param_a);
+        if (is_tapered) {
+            jb_key(&out, "end_radius_param", &pf); jb_str(&out, r1_param_a);
+        }
+        if (has_z0) {
+            jb_key(&out, "z_start_param", &pf); jb_str(&out, z0_param_a);
+        }
+        jb_char(&out, '}');
+    }
+    if (has_loc) {
+        double orig_mm[3] = { loc_mat[3][0] * len_to_mm, loc_mat[3][1] * len_to_mm, loc_mat[3][2] * len_to_mm };
+        double sx[3] = { loc_mat[0][0], loc_mat[0][1], loc_mat[0][2] };
+        double sy[3] = { loc_mat[1][0], loc_mat[1][1], loc_mat[1][2] };
+        double sz[3] = { loc_mat[2][0], loc_mat[2][1], loc_mat[2][2] };
+        jb_key(&out, "section_frame", &first);
+        jb_char(&out, '{');
+        int sf = 1;
+        jb_key(&out, "origin_mm", &sf); jb_vec3(&out, orig_mm);
+        jb_key(&out, "x_axis", &sf); jb_vec3(&out, sx);
+        jb_key(&out, "y_axis", &sf); jb_vec3(&out, sy);
+        jb_key(&out, "normal", &sf); jb_vec3(&out, sz);
+        jb_char(&out, '}');
+    }
+    jb_char(&out, '}');
+    emit_json_line(&out);
+    jb_free(&out);
+}
+
+/* ========================================================================= */
 /*                           JSON Dispatcher                                 */
 /* ========================================================================= */
 
@@ -4884,6 +5787,8 @@ void run_modeling_json(void)
         op_edge_chamfer(req);
     } else if (strcmp(op, "revolve_feature") == 0) {
         op_revolve_feature(req);
+    } else if (strcmp(op, "helical_sweep_feature") == 0) {
+        op_helical_sweep_feature(req);
     } else if (strcmp(op, "hole_feature") == 0) {
         op_hole_feature(req);
     } else if (strcmp(op, "assembly_cutout") == 0) {
