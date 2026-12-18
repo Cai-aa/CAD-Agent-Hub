@@ -653,6 +653,26 @@ async def inspect_exploded_content(max_animations: int = 200) -> dict[str, Any]:
 
 
 @mcp.tool()
+async def activate_exploded_view(
+    explosion_name: str = "MCP_EXPLODED_VIEW",
+    action: str = "show",
+    view_name: str | None = None,
+    fit_view: bool = True,
+) -> dict[str, Any]:
+    """Show or hide a saved native NX assembly explosion on a modeling or drafting view."""
+    return await _bridge(
+        "activate_exploded_view",
+        {
+            "explosion_name": explosion_name,
+            "action": action,
+            "view_name": view_name,
+            "fit_view": fit_view,
+        },
+        timeout=120.0,
+    )
+
+
+@mcp.tool()
 async def add_assembly_constraint(
     component1_id: str,
     type: str = "fix",
@@ -1005,6 +1025,268 @@ async def inspect_drawing_annotations() -> dict[str, Any]:
 
 
 @mcp.tool()
+async def create_base_drawing_view(
+    model_view: str = "Front",
+    view_position: list[float] | None = None,
+    scale: float | None = None,
+    view_name: str = "MCP_BASE_VIEW",
+    explosion_name: str | None = None,
+) -> dict[str, Any]:
+    """Place a base orthographic, isometric, or exploded drafting view on the active drawing sheet."""
+    return await _bridge(
+        "create_base_drawing_view",
+        {
+            "model_view": model_view,
+            "view_position": view_position,
+            "scale": scale,
+            "view_name": view_name,
+            "explosion_name": explosion_name,
+        },
+        timeout=180.0,
+    )
+
+
+@mcp.tool()
+async def place_exploded_drawing_view(
+    explosion_name: str = "MCP_EXPLODED_VIEW",
+    view_position: list[float] | None = None,
+    model_view: str = "Isometric",
+    scale: float | None = None,
+    view_name: str = "MCP_EXPLODED_ISO_VIEW",
+    create_if_missing: bool = True,
+    moves: list[dict[str, Any]] | None = None,
+    component_ids: list[str] | None = None,
+    auto_distance: float | None = None,
+    hide_in_other_views: bool = True,
+) -> dict[str, Any]:
+    """Create or reuse an assembly explosion and place an exploded view on the drawing sheet while preserving unexploded orthographic views."""
+    return await _bridge(
+        "place_exploded_drawing_view",
+        {
+            "explosion_name": explosion_name,
+            "view_position": view_position,
+            "model_view": model_view,
+            "scale": scale,
+            "view_name": view_name,
+            "create_if_missing": create_if_missing,
+            "moves": moves,
+            "component_ids": component_ids,
+            "auto_distance": auto_distance,
+            "hide_in_other_views": hide_in_other_views,
+        },
+        timeout=300.0,
+    )
+
+
+@mcp.tool()
+async def create_section_drawing_view(
+    view_position: list[float],
+    parent_view_id: str | None = None,
+    orientation: str = "vertical",
+    cut_offset_mm: float = 0.0,
+    section_label: str = "A",
+    view_name: str = "MCP_SECTION_A_A",
+) -> dict[str, Any]:
+    """Create an associative straight section view (e.g. A-A) from a parent drafting view."""
+    return await _bridge(
+        "create_section_drawing_view",
+        {
+            "parent_view_id": parent_view_id,
+            "view_position": view_position,
+            "orientation": orientation,
+            "cut_offset_mm": cut_offset_mm,
+            "section_label": section_label,
+            "view_name": view_name,
+        },
+        timeout=240.0,
+    )
+
+
+@mcp.tool()
+async def create_detail_drawing_view(
+    view_position: list[float],
+    parent_view_id: str | None = None,
+    center_position: list[float] | None = None,
+    radius_mm: float = 15.0,
+    scale: float | None = None,
+    detail_label: str = "B",
+    view_name: str = "MCP_DETAIL_B",
+) -> dict[str, Any]:
+    """Create an associative circular detail view with magnification from a parent drafting view."""
+    return await _bridge(
+        "create_detail_drawing_view",
+        {
+            "parent_view_id": parent_view_id,
+            "center_position": center_position,
+            "radius_mm": radius_mm,
+            "scale": scale,
+            "view_position": view_position,
+            "detail_label": detail_label,
+            "view_name": view_name,
+        },
+        timeout=240.0,
+    )
+
+
+@mcp.tool()
+async def create_drawing_parts_list(
+    position: list[float] | None = None,
+    scope: str = "top_level",
+    columns: list[str] | None = None,
+    direction: str = "up",
+    table_name: str = "MCP_PARTS_LIST",
+) -> dict[str, Any]:
+    """Create an associative assembly Parts List / BOM table on the active drawing sheet and return ordered item callouts."""
+    return await _bridge(
+        "create_drawing_parts_list",
+        {
+            "position": position,
+            "scope": scope,
+            "columns": columns,
+            "direction": direction,
+            "table_name": table_name,
+        },
+        timeout=240.0,
+    )
+
+
+@mcp.tool()
+async def create_drawing_auto_balloons(
+    view_id: str | None = None,
+    explosion_name: str | None = None,
+    balloon_size: float = 8.0,
+    margin_mm: float = 16.0,
+    include_quantity: bool = False,
+    bom_items: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Place collision-free circular ID-symbol Auto Balloons with component leaders around an exploded or assembly drafting view."""
+    return await _bridge(
+        "create_drawing_auto_balloons",
+        {
+            "view_id": view_id,
+            "explosion_name": explosion_name,
+            "balloon_size": balloon_size,
+            "margin_mm": margin_mm,
+            "include_quantity": include_quantity,
+            "bom_items": bom_items,
+        },
+        timeout=240.0,
+    )
+
+
+@mcp.tool()
+async def create_assembly_drawing_dimensions(
+    include_overall: bool = True,
+    front_view_id: str | None = None,
+    top_view_id: str | None = None,
+    side_view_id: str | None = None,
+    margin_mm: float = 12.0,
+    fit_dimensions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Place overall assembly envelope dimensions (L/W/H) and staggered key mating/fit dimensions (e.g. H7/g6, +/-0.02) on orthographic views."""
+    return await _bridge(
+        "create_assembly_drawing_dimensions",
+        {
+            "include_overall": include_overall,
+            "front_view_id": front_view_id,
+            "top_view_id": top_view_id,
+            "side_view_id": side_view_id,
+            "margin_mm": margin_mm,
+            "fit_dimensions": fit_dimensions,
+        },
+        timeout=240.0,
+    )
+
+
+@mcp.tool()
+async def inspect_drawing_sheet(sheet_id: str | None = None) -> dict[str, Any]:
+    """Inspect drawing sheet size, views, 2D view bounds, overlap/collision audit, BOM items, balloons, dimensions, and notes."""
+    return await _bridge("inspect_drawing_sheet", {"sheet_id": sheet_id}, timeout=120.0)
+
+
+@mcp.tool()
+async def export_drawing_pdf(
+    file_name: str,
+    sheet_names: list[str] | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Export the active or named NX drawing sheets to a workspace-scoped PDF file."""
+    return await _bridge(
+        "export_drawing_pdf",
+        {
+            "file_name": file_name,
+            "sheet_names": sheet_names,
+            "overwrite": overwrite,
+        },
+        timeout=300.0,
+    )
+
+
+@mcp.tool()
+async def generate_assembly_engineering_drawing(
+    sheet_name: str = "MCP_ASSEMBLY_DRAWING",
+    size: str = "auto",
+    scale: float | str | None = "auto",
+    projection: str = "first",
+    include_orthographic: bool = True,
+    include_isometric: bool = False,
+    include_exploded_view: bool = True,
+    explosion_name: str = "MCP_EXPLODED_VIEW",
+    explosion_moves: list[dict[str, Any]] | None = None,
+    explosion_component_ids: list[str] | None = None,
+    explosion_auto_distance: float | None = None,
+    include_section_view: bool = False,
+    section_spec: dict[str, Any] | None = None,
+    include_detail_view: bool = False,
+    detail_spec: dict[str, Any] | None = None,
+    include_parts_list: bool = True,
+    bom_scope: str = "top_level",
+    include_auto_balloons: bool = True,
+    balloon_size: float = 8.0,
+    balloon_include_quantity: bool = False,
+    include_overall_dimensions: bool = True,
+    fit_dimensions: list[dict[str, Any]] | None = None,
+    title_block: dict[str, str] | None = None,
+    technical_notes: list[str] | None = None,
+    export_pdf_file: str | None = None,
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """One-click orchestrator for GB/ISO complex assembly engineering drawings: exploded view, auto sheet/scale layout, ortho + section/detail + exploded views, Parts List/BOM, Auto Balloons, overall & fit dimensions, collision audit, and optional PDF export."""
+    return await _bridge(
+        "generate_assembly_engineering_drawing",
+        {
+            "sheet_name": sheet_name,
+            "size": size,
+            "scale": scale,
+            "projection": projection,
+            "include_orthographic": include_orthographic,
+            "include_isometric": include_isometric,
+            "include_exploded_view": include_exploded_view,
+            "explosion_name": explosion_name,
+            "explosion_moves": explosion_moves,
+            "explosion_component_ids": explosion_component_ids,
+            "explosion_auto_distance": explosion_auto_distance,
+            "include_section_view": include_section_view,
+            "section_spec": section_spec,
+            "include_detail_view": include_detail_view,
+            "detail_spec": detail_spec,
+            "include_parts_list": include_parts_list,
+            "bom_scope": bom_scope,
+            "include_auto_balloons": include_auto_balloons,
+            "balloon_size": balloon_size,
+            "balloon_include_quantity": balloon_include_quantity,
+            "include_overall_dimensions": include_overall_dimensions,
+            "fit_dimensions": fit_dimensions,
+            "title_block": title_block,
+            "technical_notes": technical_notes,
+            "export_pdf_file": export_pdf_file,
+            "overwrite": overwrite,
+        },
+        timeout=600.0,
+    )
+
+
+@mcp.tool()
 async def get_cam_capabilities(template_type: str | None = None) -> dict[str, Any]:
     """Inspect live NX CAM availability, templates, safety state, and supported tools."""
     return await _bridge(
@@ -1151,6 +1433,46 @@ async def create_cam_mill_tool(
 
 
 @mcp.tool()
+async def create_cam_cutting_tool(
+    name: str,
+    tool_type: str = "end_mill",
+    diameter: float = 10.0,
+    flute_length: float = 30.0,
+    overall_length: float = 75.0,
+    flute_count: int = 4,
+    tool_number: int = 1,
+    corner_radius: float | None = None,
+    tip_angle_deg: float = 118.0,
+    length_offset_register: int | None = None,
+    shank_diameter: float | None = None,
+    holder_sections: list[dict[str, float]] | None = None,
+    shank_sections: list[dict[str, float]] | None = None,
+) -> dict[str, Any]:
+    """Create or update an NX CAM cutting tool (end_mill, ball_mill, bull_nose, face_mill, chamfer_mill, drill, spot_drill) with cutter, corner/tip, shank, and holder geometry."""
+    return await _bridge(
+        "create_cam_cutting_tool",
+        {
+            "name": name,
+            "tool_type": tool_type,
+            "diameter": diameter,
+            "flute_length": flute_length,
+            "overall_length": overall_length,
+            "flute_count": flute_count,
+            "tool_number": tool_number,
+            "corner_radius": corner_radius,
+            "tip_angle_deg": tip_angle_deg,
+            "length_offset_register": (
+                tool_number if length_offset_register is None else length_offset_register
+            ),
+            "shank_diameter": shank_diameter,
+            "holder_sections": holder_sections,
+            "shank_sections": shank_sections,
+        },
+        timeout=180.0,
+    )
+
+
+@mcp.tool()
 async def create_cam_operation(
     name: str,
     template_subtype: str,
@@ -1177,6 +1499,82 @@ async def create_cam_operation(
 
 
 @mcp.tool()
+async def create_cam_standard_operation(
+    name: str,
+    operation_type: str,
+    tool_name: str,
+    program_name: str = "MCP_PROGRAM",
+    method_name: str = "MCP_METHOD",
+    geometry_name: str = "MCP_WORKPIECE",
+    part_body_indices: list[int] | None = None,
+    cut_area_face_selectors: list[dict[str, Any]] | None = None,
+    wall_face_selectors: list[dict[str, Any]] | None = None,
+    check_face_selectors: list[dict[str, Any]] | None = None,
+    hole_face_selectors: list[dict[str, Any]] | None = None,
+    auto_detect_holes: bool = False,
+    hole_diameter: float | None = None,
+    body_index: int = 0,
+    body_feature_id: str | None = None,
+    body_occurrence: int = 0,
+    depth_per_cut: float | None = None,
+    total_depth: float | None = None,
+    peck_depth: float | None = None,
+    top_offset: float | None = None,
+    safe_clearance: float | None = None,
+    stepover_mm: float | None = None,
+    stepover_percent: float | None = None,
+    cut_pattern: str | None = None,
+    part_stock: float | None = None,
+    floor_stock: float | None = None,
+    spindle_rpm: float | None = None,
+    cut_feed: float | None = None,
+    approach_feed: float | None = None,
+    engage_feed: float | None = None,
+    retract_feed: float | None = None,
+    generate_toolpath: bool = False,
+) -> dict[str, Any]:
+    """Create and configure a standard NX CAM operation (cavity_mill, planar_mill, fixed_contour, zlevel_profile, drilling, peck_drilling) with cut levels, stepover, stock, spindle speed, and feed rates."""
+    return await _bridge(
+        "create_cam_standard_operation",
+        {
+            "name": name,
+            "operation_type": operation_type,
+            "tool_name": tool_name,
+            "program_name": program_name,
+            "method_name": method_name,
+            "geometry_name": geometry_name,
+            "part_body_indices": part_body_indices,
+            "cut_area_face_selectors": cut_area_face_selectors,
+            "wall_face_selectors": wall_face_selectors,
+            "check_face_selectors": check_face_selectors,
+            "hole_face_selectors": hole_face_selectors,
+            "auto_detect_holes": auto_detect_holes,
+            "hole_diameter": hole_diameter,
+            "body_index": body_index,
+            "body_feature_id": body_feature_id,
+            "body_occurrence": body_occurrence,
+            "depth_per_cut": depth_per_cut,
+            "total_depth": total_depth,
+            "peck_depth": peck_depth,
+            "top_offset": top_offset,
+            "safe_clearance": safe_clearance,
+            "stepover_mm": stepover_mm,
+            "stepover_percent": stepover_percent,
+            "cut_pattern": cut_pattern,
+            "part_stock": part_stock,
+            "floor_stock": floor_stock,
+            "spindle_rpm": spindle_rpm,
+            "cut_feed": cut_feed,
+            "approach_feed": approach_feed,
+            "engage_feed": engage_feed,
+            "retract_feed": retract_feed,
+            "generate_toolpath": generate_toolpath,
+        },
+        timeout=600.0,
+    )
+
+
+@mcp.tool()
 async def set_cam_operation_geometry(
     operation_name: str,
     part_body_indices: list[int] | None = None,
@@ -1189,12 +1587,18 @@ async def set_cam_operation_geometry(
     depth_per_cut: float | None = None,
     top_offset: float | None = None,
     safe_clearance: float | None = None,
+    stepover_mm: float | None = None,
+    stepover_percent: float | None = None,
+    cut_pattern: str | None = None,
+    part_stock: float | None = None,
+    floor_stock: float | None = None,
     spindle_rpm: float | None = None,
     cut_feed: float | None = None,
     approach_feed: float | None = None,
+    engage_feed: float | None = None,
     retract_feed: float | None = None,
 ) -> dict[str, Any]:
-    """Assign stable face selections and core cutting depths to a CAM operation."""
+    """Assign stable face selections, cutting depths, stepover, stock, and feeds to a CAM operation."""
     return await _bridge(
         "set_cam_operation_geometry",
         {
@@ -1209,9 +1613,15 @@ async def set_cam_operation_geometry(
             "depth_per_cut": depth_per_cut,
             "top_offset": top_offset,
             "safe_clearance": safe_clearance,
+            "stepover_mm": stepover_mm,
+            "stepover_percent": stepover_percent,
+            "cut_pattern": cut_pattern,
+            "part_stock": part_stock,
+            "floor_stock": floor_stock,
             "spindle_rpm": spindle_rpm,
             "cut_feed": cut_feed,
             "approach_feed": approach_feed,
+            "engage_feed": engage_feed,
             "retract_feed": retract_feed,
         },
         timeout=240.0,
@@ -1231,12 +1641,18 @@ async def configure_cam_milling_operation(
     depth_per_cut: float | None = None,
     top_offset: float | None = None,
     safe_clearance: float | None = None,
+    stepover_mm: float | None = None,
+    stepover_percent: float | None = None,
+    cut_pattern: str | None = None,
+    part_stock: float | None = None,
+    floor_stock: float | None = None,
     spindle_rpm: float | None = None,
     cut_feed: float | None = None,
     approach_feed: float | None = None,
+    engage_feed: float | None = None,
     retract_feed: float | None = None,
 ) -> dict[str, Any]:
-    """Configure NX 2412 face/cavity milling geometry, depths, speeds, and feeds."""
+    """Configure NX face/cavity/contour milling geometry, cut levels, stepover, stock, speeds, and feeds."""
     return await _bridge(
         "configure_cam_milling_operation",
         {
@@ -1251,9 +1667,15 @@ async def configure_cam_milling_operation(
             "depth_per_cut": depth_per_cut,
             "top_offset": top_offset,
             "safe_clearance": safe_clearance,
+            "stepover_mm": stepover_mm,
+            "stepover_percent": stepover_percent,
+            "cut_pattern": cut_pattern,
+            "part_stock": part_stock,
+            "floor_stock": floor_stock,
             "spindle_rpm": spindle_rpm,
             "cut_feed": cut_feed,
             "approach_feed": approach_feed,
+            "engage_feed": engage_feed,
             "retract_feed": retract_feed,
         },
         timeout=300.0,
@@ -1774,6 +2196,25 @@ async def export_cam_clsf(
             "overwrite": overwrite,
         },
         timeout=600.0,
+    )
+
+
+@mcp.tool()
+async def list_cam_postprocessors() -> dict[str, Any]:
+    """List installed NX CAM postprocessors (machine_type identifiers) without exposing private host paths."""
+    return await _bridge("list_cam_postprocessors", {}, timeout=120.0)
+
+
+@mcp.tool()
+async def inspect_cam_nc_output(
+    file_name: str,
+    max_preview_lines: int = 8,
+) -> dict[str, Any]:
+    """Inspect an exported workspace NC G-code file (.nc/.tap/.mpf/.ptp/.h) for G/M words, axis bounds, and M30/M02 termination."""
+    return await _bridge(
+        "inspect_cam_nc_output",
+        {"file_name": file_name, "max_preview_lines": max_preview_lines},
+        timeout=120.0,
     )
 
 

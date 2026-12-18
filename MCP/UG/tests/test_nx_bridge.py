@@ -8,7 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 
 class FakeFeature:
@@ -61,7 +61,11 @@ class FakeFeatures:
 class FakePart:
     def __init__(self, full_path=r"C:\temp\test.prt"):
         self.Tag = 42
-        self.Leaf = Path(full_path).stem
+        self.Leaf = (
+            PureWindowsPath(full_path).stem
+            if "\\" in str(full_path) or ":" in str(full_path)
+            else Path(full_path).stem
+        )
         self.FullPath = full_path
         self.Bodies = []
         self.Features = FakeFeatures(self)
