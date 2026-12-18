@@ -14,12 +14,14 @@ from .native_features import (
     _com_value,
     _create_spline,
     _point3,
+    _safe_feature_type,
     _select_by_id,
     _select_edges,
     _last_feature,
     boss_revolve,
     create_sketch,
     cut_extrude,
+    iter_features,
     rebuild as rebuild_model,
     rename_feature,
 )
@@ -628,15 +630,21 @@ def inspect_relations(
 ) -> dict[str, Any]:
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
         raise ContractError("limit must be a positive integer")
-    feature_count = min(int(_com_value(model, "GetFeatureCount")), limit)
+    raw_features = iter_features(model, limit=limit)
     features = []
-    for position in reversed(range(feature_count)):
-        feature = _com_value(model, "FeatureByPositionReverse", position)
-        parents = _related_feature_names(feature, "GetParents")
-        children = _related_feature_names(feature, "GetChildren")
+    for feature in raw_features:
+        try:
+            parents = _related_feature_names(feature, "GetParents")
+        except Exception:
+            parents = []
+        try:
+            children = _related_feature_names(feature, "GetChildren")
+        except Exception:
+            children = []
+        feat_type = _safe_feature_type(feature)
         item: dict[str, Any] = {
             "name": _feature_name(feature),
-            "type": str(_com_value(feature, "GetTypeName2")),
+            "type": feat_type,
             "parents": parents,
             "children": children,
         }
@@ -698,5 +706,5 @@ def inspect_relations(
         "feature_count_returned": len(features),
         "topology": topology,
         "topology_count_returned": len(topology),
-        "truncated": feature_count >= limit or len(topology) >= limit,
+        "truncated": len(features) >= limit or len(topology) >= limit,
     }

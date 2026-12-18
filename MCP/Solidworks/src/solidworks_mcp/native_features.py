@@ -9,10 +9,75 @@ from typing import Any, Iterable
 
 MM = 0.001
 
-PLANE_ALIASES = {
-    "Front Plane": ("Front Plane", "前视基准面"),
-    "Top Plane": ("Top Plane", "上视基准面"),
-    "Right Plane": ("Right Plane", "右视基准面"),
+CANONICAL_PLANES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "Front Plane",
+        (
+            "Front Plane",
+            "前视基准面",
+            "前視基準面",
+            "Front",
+            "XY Plane",
+            "XY",
+            "前基准面",
+            "前基準面",
+            "正面",
+            "Ebene vorne",
+            "Plan de face",
+            "Alzado",
+            "Plano alzado",
+            "Piano frontale",
+            "Спереди",
+        ),
+    ),
+    (
+        "Top Plane",
+        (
+            "Top Plane",
+            "上视基准面",
+            "上視基準面",
+            "Top",
+            "XZ Plane",
+            "XZ",
+            "上基准面",
+            "上基準面",
+            "平面",
+            "Ebene oben",
+            "Plan de dessus",
+            "Planta",
+            "Plano planta",
+            "Piano superiore",
+            "Сверху",
+        ),
+    ),
+    (
+        "Right Plane",
+        (
+            "Right Plane",
+            "右视基准面",
+            "右視基準面",
+            "Right",
+            "YZ Plane",
+            "YZ",
+            "右基准面",
+            "右基準面",
+            "右側面",
+            "右面",
+            "Ebene rechts",
+            "Plan de droite",
+            "Vista lateral",
+            "Plano vista lateral",
+            "Piano destro",
+            "Справа",
+        ),
+    ),
+)
+
+PLANE_ALIASES = {canon: aliases for canon, aliases in CANONICAL_PLANES}
+_PLANE_ALIAS_TO_INDEX: dict[str, int] = {
+    alias.strip().casefold(): idx
+    for idx, (_canon, aliases) in enumerate(CANONICAL_PLANES)
+    for alias in aliases
 }
 
 
@@ -30,16 +95,124 @@ def _cast_to(obj: Any, interface_name: str) -> Any:
 
 def _com_value(obj: Any, name: str, *args: Any) -> Any:
     member = getattr(obj, name)
+    if args:
+        return member(*args)
     # A COM property returning another IDispatch is Python-callable too. Calling
     # its default member is NOT the same as invoking the requested API method.
-    return member(*args) if callable(member) and not hasattr(member, "_oleobj_") else member
+    return member() if callable(member) and not hasattr(member, "_oleobj_") else member
 
 
 def _empty_callout() -> Any:
-    import pythoncom  # type: ignore
-    from win32com.client import VARIANT  # type: ignore
+    try:
+        import pythoncom  # type: ignore
+        from win32com.client import VARIANT  # type: ignore
 
-    return VARIANT(pythoncom.VT_DISPATCH, None)
+        return VARIANT(pythoncom.VT_DISPATCH, None)
+    except Exception:
+        return None
+
+
+def _safe_feature_name(feature: Any) -> str:
+    if feature is None:
+        return ""
+    try:
+        name = getattr(feature, "Name", None)
+        if callable(name) and not hasattr(name, "_oleobj_"):
+            name = name()
+        if name is not None and str(name).strip():
+            return str(name)
+    except Exception:
+        pass
+    try:
+        name = _com_value(feature, "GetName")
+        if name is not None:
+            return str(name)
+    except Exception:
+        pass
+    return ""
+
+
+def _safe_feature_type(feature: Any) -> str:
+    if feature is None:
+        return ""
+    for method_name in ("GetTypeName2", "GetTypeName"):
+        try:
+            value = _com_value(feature, method_name)
+            if value is not None and str(value).strip():
+                return str(value)
+        except Exception:
+            continue
+    return ""
+
+
+def iter_features(model: Any, limit: int = 500) -> list[Any]:
+    """Resiliently iterate top-level features across SW 2018-2026 COM bindings."""
+    if model is None or limit <= 0:
+        return []
+    max_steps = max(limit * 4, 2000)
+
+    # Strategy 1: Official FirstFeature / GetNextFeature traversal.
+    try:
+        first = _com_value(model, "FirstFeature")
+        if first is not None:
+            items: list[Any] = []
+            current = first
+            steps = 0
+            while current is not None and len(items) < limit and steps < max_steps:
+                items.append(current)
+                steps += 1
+                nxt = None
+                for next_attr in ("GetNextFeature", "IGetNextFeature"):
+                    try:
+                        nxt = _com_value(current, next_attr)
+                        break
+                    except Exception:
+                        continue
+                if nxt is current:
+                    break
+                current = nxt
+            if items:
+                return items
+    except Exception:
+        pass
+
+    # Strategy 2: FeatureManager.GetFeatures(True) batch call.
+    try:
+        fm = getattr(model, "FeatureManager", None)
+        if fm is not None:
+            raw = _com_value(fm, "GetFeatures", True)
+            if raw is not None:
+                if isinstance(raw, (list, tuple)):
+                    items = [f for f in raw if f is not None][:limit]
+                else:
+                    items = [raw]
+                if items:
+                    return items
+    except Exception:
+        pass
+
+    # Strategy 3: Guarded GetFeatureCount + FeatureByPositionReverse (skips None in SW2023).
+    items = []
+    try:
+        total = int(_com_value(model, "GetFeatureCount") or 0)
+    except Exception:
+        total = 0
+    if total <= 0:
+        return []
+    for position in reversed(range(min(total, max_steps))):
+        if len(items) >= limit:
+            break
+        feature = None
+        for method_name in ("FeatureByPositionReverse", "IFeatureByPositionReverse"):
+            try:
+                feature = _com_value(model, method_name, position)
+                if feature is not None:
+                    break
+            except Exception:
+                continue
+        if feature is not None:
+            items.append(feature)
+    return items
 
 
 def _select_by_id(
@@ -50,20 +223,98 @@ def _select_by_id(
     append: bool = False,
     mark: int = 0,
 ) -> bool:
-    return bool(
-        model.Extension.SelectByID2(
-            name, entity_type, 0.0, 0.0, 0.0, append, mark, _empty_callout(), 0
-        )
-    )
+    ext = getattr(model, "Extension", None)
+    callouts = (_empty_callout(), None)
+    if ext is not None:
+        for callout in callouts:
+            try:
+                if bool(
+                    ext.SelectByID2(
+                        name, entity_type, 0.0, 0.0, 0.0, append, mark, callout, 0
+                    )
+                ):
+                    return True
+                break
+            except Exception:
+                continue
+    if hasattr(model, "SelectByID2"):
+        for callout in callouts:
+            try:
+                if bool(
+                    model.SelectByID2(
+                        name, entity_type, 0.0, 0.0, 0.0, append, mark, callout, 0
+                    )
+                ):
+                    return True
+                break
+            except Exception:
+                continue
+    return False
+
+
+def _select_feature_object(
+    model: Any, feature: Any, *, append: bool = False, mark: int = 0
+) -> bool:
+    for method_name, args in (("Select2", (append, mark)), ("Select", (append,))):
+        try:
+            if bool(_com_value(feature, method_name, *args)):
+                return True
+        except Exception:
+            continue
+    name = _safe_feature_name(feature)
+    if name:
+        return _select_by_id(model, name, "PLANE", append=append, mark=mark)
+    return False
+
+
+def _plane_candidates(plane_name: str) -> tuple[list[str], int | None]:
+    cleaned = str(plane_name or "").strip()
+    canonical_idx = _PLANE_ALIAS_TO_INDEX.get(cleaned.casefold())
+    ordered: list[str] = []
+    seen: set[str] = set()
+    if cleaned:
+        ordered.append(cleaned)
+        seen.add(cleaned.casefold())
+    if canonical_idx is not None:
+        for alias in CANONICAL_PLANES[canonical_idx][1]:
+            key = alias.strip().casefold()
+            if key not in seen:
+                ordered.append(alias)
+                seen.add(key)
+    return ordered, canonical_idx
 
 
 def select_plane(model: Any, plane_name: str) -> str:
-    model.ClearSelection2(True)
-    candidates = PLANE_ALIASES.get(plane_name, (plane_name,))
+    try:
+        model.ClearSelection2(True)
+    except Exception:
+        pass
+    candidates, canonical_idx = _plane_candidates(plane_name)
     for candidate in candidates:
         if _select_by_id(model, candidate, "PLANE"):
             return candidate
-    raise RuntimeError(f"Could not select plane: {plane_name}")
+
+    # Feature-tree RefPlane fallback for localized UIs, custom templates, and SW2023 COM quirks.
+    ref_planes: list[tuple[Any, str]] = []
+    for feature in iter_features(model, limit=500):
+        if _safe_feature_type(feature).casefold() == "refplane":
+            ref_planes.append((feature, _safe_feature_name(feature)))
+
+    candidate_keys = {c.casefold() for c in candidates}
+    for feature, actual_name in ref_planes:
+        if actual_name and actual_name.strip().casefold() in candidate_keys:
+            if _select_feature_object(model, feature):
+                return actual_name
+
+    if canonical_idx is not None and canonical_idx < len(ref_planes):
+        feature, actual_name = ref_planes[canonical_idx]
+        if _select_feature_object(model, feature):
+            return actual_name or CANONICAL_PLANES[canonical_idx][0]
+
+    available = [name for _, name in ref_planes if name]
+    raise RuntimeError(
+        f"Could not select plane: {plane_name}. Available RefPlane features: {available}"
+    )
 
 
 def rename_feature(feature: Any, name: str) -> Any:
@@ -82,6 +333,9 @@ def _last_feature(model: Any) -> Any:
                 return feature
         except Exception as exc:
             errors.append(f"{method_name}: {exc}")
+    features = iter_features(model, limit=2000)
+    if features:
+        return features[-1]
     raise RuntimeError("Could not resolve final feature; " + "; ".join(errors))
 
 
@@ -816,17 +1070,13 @@ def edge_chamfer(
 
 
 def feature_names(model: Any, limit: int = 500) -> list[dict[str, str]]:
-    result: list[dict[str, str]] = []
-    count = min(int(_com_value(model, "GetFeatureCount")), limit)
-    # Reverse-position 0 is the final feature. Iterate backwards to preserve
-    # model-definition order in the returned audit tree.
-    for position in reversed(range(count)):
-        feature = _com_value(model, "FeatureByPositionReverse", position)
-        result.append({
-            "name": str(feature.Name),
-            "type": str(_com_value(feature, "GetTypeName2")),
-        })
-    return result
+    return [
+        {
+            "name": _safe_feature_name(feature),
+            "type": _safe_feature_type(feature),
+        }
+        for feature in iter_features(model, limit=limit)
+    ]
 
 
 def rebuild(model: Any, *, full: bool = False, redraw: bool = False) -> None:
