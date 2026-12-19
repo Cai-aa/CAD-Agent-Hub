@@ -4,6 +4,7 @@
 from __future__ import print_function
 
 import io
+import importlib
 import hashlib
 import json
 import math
@@ -21,7 +22,25 @@ import NXOpen
 import NXOpen.Features
 import NXOpen.GeometricUtilities
 
-__version__ = "0.22.0"
+__version__ = "0.23.0"
+
+_OPS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _OPS_DIR not in sys.path:
+    sys.path.insert(0, _OPS_DIR)
+_COMPANION_MTIMES = {}
+
+
+def _load_companion_module(module_name):
+    module_file = os.path.join(_OPS_DIR, "%s.py" % module_name)
+    mtime = os.path.getmtime(module_file) if os.path.isfile(module_file) else None
+    mod = sys.modules.get(module_name)
+    if mod is None:
+        mod = importlib.import_module(module_name)
+        _COMPANION_MTIMES[module_name] = mtime
+    elif mtime is not None and _COMPANION_MTIMES.get(module_name) != mtime:
+        mod = importlib.reload(mod)
+        _COMPANION_MTIMES[module_name] = mtime
+    return mod
 
 MAX_OUTPUT_CHARS = int(os.environ.get("NX_MCP_MAX_OUTPUT_CHARS", "16000"))
 WORKSPACE = os.path.abspath(
@@ -10400,12 +10419,16 @@ def _op_cam_capabilities(params):
             "define_cam_mcs",
             "define_cam_workpiece",
             "create_cam_mill_tool",
+            "create_cam_cutting_tool",
             "create_cam_operation",
+            "create_cam_standard_operation",
             "set_cam_operation_geometry",
             "configure_cam_milling_operation",
             "inspect_cam_operation_details",
             "generate_cam_toolpath",
             "inspect_cam_operations",
+            "list_cam_postprocessors",
+            "inspect_cam_nc_output",
             "inspect_machine_simulation_readiness",
             "inspect_machine_source_profile",
             "inspect_machine_kinematic_plan",
@@ -11161,10 +11184,17 @@ def _op_set_cam_operation_geometry(params):
                 assignments[result_name] = _cam_append_geometry(
                     builder, property_name, faces
                 )
+        depth_val = params.get("depth_per_cut")
+        if depth_val is not None and not hasattr(builder, "DepthPerCut") and (
+            hasattr(builder, "CutLevel") or hasattr(builder, "CutParameters")
+        ):
+            applied_depth = None
+        else:
+            applied_depth = _cam_set_builder_real(
+                builder, "DepthPerCut", depth_val
+            )
         parameters = {
-            "depth_per_cut": _cam_set_builder_real(
-                builder, "DepthPerCut", params.get("depth_per_cut")
-            ),
+            "depth_per_cut": applied_depth,
             "top_offset": _cam_set_builder_real(
                 builder, "TopOffset", params.get("top_offset")
             ),
@@ -11172,6 +11202,19 @@ def _op_set_cam_operation_geometry(params):
                 builder, "SafeClearance", params.get("safe_clearance")
             ),
         }
+        ext_params = _load_companion_module(
+            "nx_cam_toolpath"
+        ).configure_extended_cam_parameters(
+            sys.modules[__name__],
+            cam,
+            builder,
+            {
+                **params,
+                "depth_per_cut": None if applied_depth is not None else depth_val,
+            },
+        )
+        for ext_key, ext_val in ext_params.items():
+            parameters[ext_key] = ext_val
         feeds = _cam_configure_feeds(cam, builder, params)
         validation = bool(builder.Validate())
         builder.Commit()
@@ -11199,11 +11242,19 @@ def _op_configure_cam_milling_operation(params):
             "wall_face_selectors",
             "check_face_selectors",
             "depth_per_cut",
+            "total_depth",
+            "peck_depth",
             "top_offset",
             "safe_clearance",
+            "stepover_mm",
+            "stepover_percent",
+            "cut_pattern",
+            "part_stock",
+            "floor_stock",
             "spindle_rpm",
             "cut_feed",
             "approach_feed",
+            "engage_feed",
             "retract_feed",
         )
     ):
@@ -12078,7 +12129,7 @@ def _op_postprocess_cam_program_locked(params):
         raise RuntimeError("postprocessing requires generated toolpaths for every operation")
     machine_type = _cam_safe_name("machine_type", params.get("machine_type"))
     output_path = _workspace_exchange_path(
-        params.get("file_name"), {".h", ".nc", ".tap"}, must_exist=False
+        params.get("file_name"), {".h", ".nc", ".tap", ".mpf", ".ptp"}, must_exist=False
     )
     if os.path.exists(output_path) and not bool(params.get("overwrite", False)):
         raise IOError("NC output already exists; set overwrite=true to replace it")
@@ -12092,14 +12143,112 @@ def _op_postprocess_cam_program_locked(params):
     setup.Postprocess(operations, machine_type, output_path, units)
     if not os.path.isfile(output_path) or os.path.getsize(output_path) <= 0:
         raise RuntimeError("NX did not create a non-empty NC output file")
+    with open(output_path, "r", encoding="utf-8", errors="replace") as handle:
+        nc_text = handle.read()
+    gcode_summary = _load_companion_module(
+        "nx_cam_toolpath"
+    ).summarize_nc_gcode_text(nc_text)
     return {
         "ok": True,
         "output_file": output_path,
         "file_size": os.path.getsize(output_path),
+        "machine_type": machine_type,
+        "operation_names": [operation.Name for operation in operations],
         "units": units_name,
+        "gcode_summary": gcode_summary,
         "production_certified": False,
         "requires_independent_machine_simulation_and_dry_run": True,
     }
+
+
+def _op_create_cam_cutting_tool(params):
+    return _load_companion_module("nx_cam_toolpath").op_create_cam_cutting_tool(
+        sys.modules[__name__], params
+    )
+
+
+def _op_create_cam_standard_operation(params):
+    return _load_companion_module("nx_cam_toolpath").op_create_cam_standard_operation(
+        sys.modules[__name__], params
+    )
+
+
+def _op_list_cam_postprocessors(params):
+    return _load_companion_module("nx_cam_toolpath").op_list_cam_postprocessors(
+        sys.modules[__name__], params
+    )
+
+
+def _op_inspect_cam_nc_output(params):
+    return _load_companion_module("nx_cam_toolpath").op_inspect_cam_nc_output(
+        sys.modules[__name__], params
+    )
+
+
+def _op_activate_exploded_view(params):
+    return _load_companion_module("nx_assembly_drawing").op_activate_exploded_view(
+        sys.modules[__name__], params
+    )
+
+
+def _op_create_base_drawing_view(params):
+    return _load_companion_module("nx_assembly_drawing").op_create_base_drawing_view(
+        sys.modules[__name__], params
+    )
+
+
+def _op_place_exploded_drawing_view(params):
+    return _load_companion_module("nx_assembly_drawing").op_place_exploded_drawing_view(
+        sys.modules[__name__], params
+    )
+
+
+def _op_create_section_drawing_view(params):
+    return _load_companion_module("nx_assembly_drawing").op_create_section_drawing_view(
+        sys.modules[__name__], params
+    )
+
+
+def _op_create_detail_drawing_view(params):
+    return _load_companion_module("nx_assembly_drawing").op_create_detail_drawing_view(
+        sys.modules[__name__], params
+    )
+
+
+def _op_create_drawing_parts_list(params):
+    return _load_companion_module("nx_assembly_drawing").op_create_drawing_parts_list(
+        sys.modules[__name__], params
+    )
+
+
+def _op_create_drawing_auto_balloons(params):
+    return _load_companion_module("nx_assembly_drawing").op_create_drawing_auto_balloons(
+        sys.modules[__name__], params
+    )
+
+
+def _op_create_assembly_drawing_dimensions(params):
+    return _load_companion_module(
+        "nx_assembly_drawing"
+    ).op_create_assembly_drawing_dimensions(sys.modules[__name__], params)
+
+
+def _op_inspect_drawing_sheet(params):
+    return _load_companion_module("nx_assembly_drawing").op_inspect_drawing_sheet(
+        sys.modules[__name__], params
+    )
+
+
+def _op_export_drawing_pdf(params):
+    return _load_companion_module("nx_assembly_drawing").op_export_drawing_pdf(
+        sys.modules[__name__], params
+    )
+
+
+def _op_generate_assembly_engineering_drawing(params):
+    return _load_companion_module(
+        "nx_assembly_drawing"
+    ).op_generate_assembly_engineering_drawing(sys.modules[__name__], params)
 
 
 def _op_execute(params):
@@ -12173,6 +12322,7 @@ _OPS = {
     "add_component": _op_add_component,
     "move_component": _op_move_component,
     "create_exploded_view": _op_create_exploded_view,
+    "activate_exploded_view": _op_activate_exploded_view,
     "create_exploded_animation": _op_create_exploded_animation,
     "control_exploded_animation": _op_control_exploded_animation,
     "inspect_exploded_content": _op_inspect_exploded_content,
@@ -12188,10 +12338,20 @@ _OPS = {
     "create_flat_pattern": _op_create_flat_pattern,
     "export_flat_pattern_dxf": _op_export_flat_pattern_dxf,
     "create_drawing_sheet": _op_create_drawing_sheet,
+    "create_base_drawing_view": _op_create_base_drawing_view,
     "create_projected_view": _op_create_projected_view,
+    "place_exploded_drawing_view": _op_place_exploded_drawing_view,
+    "create_section_drawing_view": _op_create_section_drawing_view,
+    "create_detail_drawing_view": _op_create_detail_drawing_view,
+    "create_drawing_parts_list": _op_create_drawing_parts_list,
+    "create_drawing_auto_balloons": _op_create_drawing_auto_balloons,
+    "create_assembly_drawing_dimensions": _op_create_assembly_drawing_dimensions,
     "create_drafting_note": _op_create_drafting_note,
     "create_drawing_linear_dimension": _op_create_drawing_linear_dimension,
     "inspect_drawing_annotations": _op_inspect_drawing_annotations,
+    "inspect_drawing_sheet": _op_inspect_drawing_sheet,
+    "export_drawing_pdf": _op_export_drawing_pdf,
+    "generate_assembly_engineering_drawing": _op_generate_assembly_engineering_drawing,
     "cam_capabilities": _op_cam_capabilities,
     "initialize_cam_setup": _op_initialize_cam_setup,
     "create_cam_milling_context": _op_create_cam_milling_context,
@@ -12199,12 +12359,16 @@ _OPS = {
     "define_cam_mcs": _op_define_cam_mcs,
     "define_cam_workpiece": _op_define_cam_workpiece,
     "create_cam_mill_tool": _op_create_cam_mill_tool,
+    "create_cam_cutting_tool": _op_create_cam_cutting_tool,
     "create_cam_operation": _op_create_cam_operation,
+    "create_cam_standard_operation": _op_create_cam_standard_operation,
     "set_cam_operation_geometry": _op_set_cam_operation_geometry,
     "configure_cam_milling_operation": _op_configure_cam_milling_operation,
     "inspect_cam_operations": _op_inspect_cam_operations,
     "inspect_cam_operation_details": _op_inspect_cam_operation_details,
     "generate_cam_toolpath": _op_generate_cam_toolpath,
+    "list_cam_postprocessors": _op_list_cam_postprocessors,
+    "inspect_cam_nc_output": _op_inspect_cam_nc_output,
     "inspect_machine_simulation_readiness": _op_inspect_machine_simulation_readiness,
     "inspect_machine_source_profile": _op_inspect_machine_source_profile,
     "inspect_machine_kinematic_plan": _op_inspect_machine_kinematic_plan,
