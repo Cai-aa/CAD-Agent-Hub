@@ -2302,16 +2302,28 @@ def op_export_drawing_pdf(ops, params):
         sheets = [sheet]
 
     plot_mgr = getattr(work, "PlotManager", None)
-    if plot_mgr is None or not hasattr(plot_mgr, "CreatePrintPdfBuilder"):
-        raise RuntimeError("NX PlotManager.CreatePrintPdfBuilder is unavailable")
+    create_pdf_builder = (
+        getattr(plot_mgr, "CreatePrintPdfbuilder", None)
+        or getattr(plot_mgr, "CreatePrintPdfBuilder", None)
+    )
+    if plot_mgr is None or not callable(create_pdf_builder):
+        raise RuntimeError(
+            "NX PlotManager.CreatePrintPdfbuilder / CreatePrintPdfBuilder is unavailable"
+        )
 
-    builder = plot_mgr.CreatePrintPdfBuilder()
+    builder = create_pdf_builder()
     try:
         if hasattr(builder, "Scale"):
             builder.Scale = 1.0
+        if hasattr(builder, "Action"):
+            action_enum = getattr(getattr(ops.NXOpen, "PrintPDFBuilder", None), "ActionOption", None)
+            if action_enum is not None and hasattr(action_enum, "Native"):
+                builder.Action = action_enum.Native
         if hasattr(builder, "SourceBuilder") and hasattr(builder.SourceBuilder, "SetSheets"):
             builder.SourceBuilder.SetSheets(sheets)
         builder.Filename = output_path
+        if hasattr(builder, "Assign"):
+            builder.Assign()
         builder.Commit()
     finally:
         builder.Destroy()

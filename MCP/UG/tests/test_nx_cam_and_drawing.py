@@ -958,6 +958,9 @@ class _FakeAssemblyPart:
                     SetSheets=lambda s: setattr(self, "sheets", list(s))
                 )
 
+            def Assign(self):
+                self.assigned = True
+
             def Commit(self):
                 os.makedirs(os.path.dirname(self.Filename), exist_ok=True)
                 Path(self.Filename).write_bytes(
@@ -968,7 +971,7 @@ class _FakeAssemblyPart:
                 pass
 
         self.PlotManager = types.SimpleNamespace(
-            CreatePrintPdfBuilder=lambda: _PdfBuilder()
+            CreatePrintPdfbuilder=lambda: _PdfBuilder()
         )
 
     def _make_dim(self, kind):
